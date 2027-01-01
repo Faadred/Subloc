@@ -43,7 +43,8 @@ All four checks must pass before committing.
   (built-in llama-server) · `pipeline` (one video, caching) · `batch` · `style`/`burn`/`subtitles` (outputs) ·
   `catalog`/`hardware`/`download`/`config` (setup) · `hub` (Hugging Face model search, fit for this PC, checked
   download) · `llama` (engine updates: llama.cpp's stable release → checked Windows builds, `--version` check,
-  swap, Undo) · `recent` (Home list) · `library` (folder index, scans) ·
+  swap, Undo) · `recent` (Home list) · `library` (folder index, scans) · `posters` (local-first cover lookup +
+  opt-in TVMaze/AniList/iTunes fetcher with smart dash/colon title matching & local cache) ·
   `proc` (every process starts here, hidden: no console windows; test enforces) · `power` ·
   `service` (no-window layer: app settings, jobs, JSON reports; used by `cli` and `mcp_server`) · `busy`
   (one GPU job at a time across window, CLI and agents: OS file lock) · `cli` · `mcp_server` (MCP over stdio,
@@ -53,13 +54,14 @@ All four checks must pass before committing.
   context limits, API key, dialogue context, instructions, advanced temperature/system prompt, engine updates) ·
   `app` (main window: wiring, job, player, export) + its parts `home_ctl` (recent list),
   `library_ctl` (scans, watching), `queue_ctl` (queue, busy lock, power, notifications) · `pages` (Home, Job,
-  Queue, Settings + About) · `library_page` · `widgets` (incl. Banner, Toast) · `icons` (Lucide SVGs in
+  Queue, Settings + About) · `library_page` · `library_cards` (2:3 poster cards, title-only fallback,
+  multi-season show detail, opt-in poster banner, existing-subtitles dialog) · `widgets` (incl. Banner, Toast) · `icons` (Lucide SVGs in
   `assets/icons`, recoloured) · `shortcuts` (one list: keys + F1 window) · `intro` · `lines` · `player` (libmpv) ·
   `style_dialog` · `setup` (wizard) · `i18n` (Arabic table) · `theme`.
 - UI rules: no emoji as icons (use `icons.icon(name, colour)`); messages that need no answer are toasts
   (`self.toast(...)`), questions and real errors stay dialogs.
 - App data while developing (git-ignored): `config.json`, `recent.json`, `library.json`, `queue.json`, `busy.lock`,
-  `thumbs/`, `logs/`.
+  `thumbs/`, `library_posters/`, `logs/`.
 
 ## Rules (hard-won)
 
@@ -75,7 +77,10 @@ All four checks must pass before committing.
 
 ## Status (2027-01-01)
 
-**v0.4.0** (merged to `main` from `dev`):
+**v0.4.0 released** (https://github.com/Faadred/Subloc/releases/tag/v0.4.0, tag on `f7f546c`, `main` = `dev`):
+installer `Subloc-0.4.0-setup.exe`, 159.5 MB, SHA-256 `24c8a6aa…be42f642` (GitHub's digest matched; CI green;
+silent `%TEMP%` install/CLI/app/uninstall tested; live `subloc.update.latest()` reads v0.4.0 as installable;
+notes: `dist/release-notes-v0.4.0.md`).
 - `Subloc-Gemma4-E4B` default on Hugging Face (`Faadred/Subloc-Gemma4-E4B`), `TranslatorDialog`, `v3` prompt,
   `WhatsNewDialog`, Library Poster Cards + multi-season drill-down + opt-in posters, additional `.subloc.srt`,
   single-file default export, and `Finetune/` workspace.
@@ -116,8 +121,11 @@ All four checks must pass before committing.
   Netflix/Prime natural Arabic, full foreign proper-noun Arabization, removed per-line `max_chars` & length-cap
   cues that caused 4B truncations, deduplicated Arabic letter rule, conditional `has_asr`/`has_special_kinds`/
   `continues` + `SOV_LANGS`. Verified across Italian + English podcast + 880-line English movie.
-- **New `Finetune/` workspace:** `Finetune/README.md`, `Finetune/RESEARCH_REPORT.md`, starter configs, and
-  schema validator script for future Gemma 4 E4B subtitle-model specialization.
+- **New `Finetune/` workspace:** Phase 1 (1,885 validated batches / 44,203 cues distilled locally via Apache-2.0
+  `gemma-4-26B-A4B-it`) and Phase 2 (Heretic Trial 31 + Unsloth BF16 LoRA SFT + multilingual `imatrix` +
+  non-thinking `chat_template.jinja` 3× speedup to `4.78s/batch`, `20/20` completeness) are complete and
+  published as `https://huggingface.co/Faadred/Subloc-Gemma4-E4B` (`Q4_K_M` default + `Q6_K` option, Apache-2.0);
+  optional next phase is `v1.0` (10k–15k batches + DPO).
 
 ## Status (2026-11-02)
 
@@ -181,10 +189,10 @@ PATH from its first runtime hook (`installer/rth_system_path.py`): other program
 
 ## Next
 
-**Where we left off (2026-11-02):** v0.2.2 is out. Nothing is in progress. `dev` is one README commit ahead of
-`main` (0.2.2 status + privacy lines); merge it when the user says. The user will test Find more models and
-Translator engine in the app and report back. Item 6 is an optional roadmap: ask the user what they want first,
-they may have better ideas.
+**Where we left off (2027-01-01):** v0.4.0 is out on GitHub Releases (`f7f546c`, CI green) and
+`Subloc-Gemma4-E4B` (`Q4_K_M` + `Q6_K`) is live on Hugging Face (`Faadred/Subloc-Gemma4-E4B`). `main` = `dev`,
+clean tree. Nothing is in progress — ask the user what they want next (options include `Subloc-Gemma4-E4B` v1.0
+at 10k–15k batches + DPO, code signing, burned-in subtitle OCR, or item 6).
 
 0. **In-app updater — released in 0.2.1 (2026-10-25)**: `subloc/update.py` (check GitHub, download verified by
    GitHub's SHA-256, run the installer quietly into the app folder with `/WAITPID=<pid>` and `/REOPEN=1`), app
