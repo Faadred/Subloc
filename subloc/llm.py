@@ -64,15 +64,15 @@ class LMStudio:
             return self.http.request(method, f"{self.base_url}{path}", **kw)
         except (httpx.ConnectError, httpx.ConnectTimeout) as e:
             raise TranslatorUnavailable(
-                "Can't reach LM Studio. Open LM Studio, load a model and start its local server "
-                "(Developer tab → Start Server), then press Start again — progress is kept.",
+                "Can't reach the translator server. Make sure LM Studio, Ollama, or your local server is running, "
+                "then press Start again — progress is kept.",
                 str(e),
             ) from e
         except httpx.ReadTimeout as e:
-            raise SublocError("LM Studio took too long to answer.", str(e)) from e
+            raise SublocError("The translator server took too long to answer.", str(e)) from e
         except httpx.RemoteProtocolError as e:  # server closed mid-answer (stopped / crashed)
             raise TranslatorUnavailable(
-                "LM Studio stopped answering. Check that it's still running, then press Start again — "
+                "The translator server stopped answering. Check that it's still running, then press Start again — "
                 "progress is kept.",
                 str(e),
             ) from e
@@ -112,10 +112,12 @@ class LMStudio:
                 and ("not found" in low or "no model" in low or "not loaded" in low or "failed to load" in low)
             ):
                 raise ModelNotAvailable(
-                    f"The model “{model}” isn't available in LM Studio. Load it there, or pick another one.", text
+                    f"The model “{model}” isn't available on the translator server. "
+                    "Load it there, or pick another one.",
+                    text,
                 )
-            raise SublocError(f"LM Studio returned an error ({r.status_code}).", text)
+            raise SublocError(f"The translator server returned an error ({r.status_code}).", text)
         try:
             return r.json()["choices"][0]["message"]["content"] or ""
         except (ValueError, KeyError, IndexError) as e:
-            raise SublocError("LM Studio sent an answer Subloc couldn't read.", r.text[:500]) from e
+            raise SublocError("The translator server sent an answer Subloc couldn't read.", r.text[:500]) from e

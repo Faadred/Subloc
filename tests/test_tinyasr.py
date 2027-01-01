@@ -57,8 +57,8 @@ def test_transcribe_rejects_mixed_and_unsupported_language(monkeypatch, tmp_path
     fake_dll = tmp_path / "tinyasr.dll"
     fake_dll.write_bytes(b"")
     monkeypatch.setattr(tinyasr, "dll", lambda: fake_dll)
-    monkeypatch.setattr(tinyasr, "ensure_core", lambda: None)
-    with pytest.raises(SublocError, match="doesn't support"):
+    monkeypatch.setattr(tinyasr, "ensure_core", lambda cancel=None: None)
+    with pytest.raises(SublocError, match="Switch Speech to Best or Balanced"):
         tinyasr.transcribe(audio, language="tl")
 
 

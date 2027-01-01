@@ -23,7 +23,7 @@ import numpy as np
 
 from . import VENDOR
 from .config import models_dir
-from .download import download
+from .download import Cancelled, download
 from .errors import SublocError
 from .langs import lang_name
 from .media import SAMPLE_RATE
@@ -213,7 +213,7 @@ def ensure_core(cancel: threading.Event | None = None) -> None:
         return
     try:
         install_files(missing, cancel=cancel)
-    except SublocError:
+    except (SublocError, Cancelled):
         raise
     except Exception as e:
         raise SublocError(
@@ -232,7 +232,7 @@ def ensure_pack(
     code = _resolve_lang(lang)
     if code is None:
         raise SublocError(
-            f"TinyASR doesn't support {lang_name(lang)} yet. Switch Quality to Best or Balanced (Whisper)."
+            f"TinyASR doesn't support {lang_name(lang)} yet. Switch Speech to Best or Balanced (Whisper)."
         )
     pack = LANG_TO_PACK[code]
     if not _present(pack):
@@ -240,7 +240,7 @@ def ensure_pack(
         log(f"  downloading TinyASR {lang_name(code)} pack ({mb:.0f} MB)…")
         try:
             install_files([pack], cancel=cancel)
-        except SublocError:
+        except (SublocError, Cancelled):
             raise
         except Exception as e:
             raise SublocError(
@@ -322,14 +322,14 @@ def _get_native() -> _Native:
     if _native is None:
         path = dll()
         if path is None:
-            raise SublocError("TinyASR isn't installed in this build. Switch Quality to Best or Balanced (Whisper).")
+            raise SublocError("TinyASR isn't installed in this build. Switch Speech to Best or Balanced (Whisper).")
         _native = _Native(path)
     return _native
 
 
-def _get_lid() -> tuple[_Native, int]:
+def _get_lid(cancel: threading.Event | None = None) -> tuple[_Native, int]:
     global _lid_handle
-    ensure_core()
+    ensure_core(cancel=cancel)
     nat = _get_native()
     if _lid_handle is None:
         lid_bytes = gzip.decompress((folder() / "tinylid.bin.gz").read_bytes())
@@ -345,9 +345,9 @@ def _get_lid() -> tuple[_Native, int]:
     return nat, _lid_handle
 
 
-def _get_model(pack: str) -> tuple[_Native, int]:
+def _get_model(pack: str, cancel: threading.Event | None = None) -> tuple[_Native, int]:
     global _asr_handle
-    ensure_core()
+    ensure_core(cancel=cancel)
     nat = _get_native()
     if _asr_handle is not None and _asr_handle[0] == pack:
         return nat, _asr_handle[1]
@@ -382,10 +382,16 @@ def unload() -> None:
 # ---------------------------------------------------------------- language detection
 
 
-def detect_language(audio: np.ndarray, samples: int = 8) -> tuple[str, float]:
+def detect_language(
+    audio: np.ndarray,
+    samples: int = 8,
+    cancel: threading.Event | None = None,
+) -> tuple[str, float]:
     """Vote across up to `samples` 30 s speech-only windows spread across the video (music/silence stripped by
     Silero VAD inside tinylid), avoiding silent or music-only intros."""
-    nat, lid_h = _get_lid()
+    if cancel is not None and cancel.is_set():
+        raise Cancelled()
+    nat, lid_h = _get_lid(cancel=cancel)
     if len(audio) == 0:
         return "en", 0.0
     n_langs = int(nat.lib.tinylid_num_languages(lid_h))
@@ -402,6 +408,8 @@ def detect_language(audio: np.ndarray, samples: int = 8) -> tuple[str, float]:
 
     parts: list[np.ndarray] = []
     for s0 in starts:
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
         chunk = np.ascontiguousarray(audio[s0 : s0 + slice_len], dtype=np.float32)
         out = np.empty(len(chunk), dtype=np.float32)
         n_sp = int(
@@ -423,6 +431,8 @@ def detect_language(audio: np.ndarray, samples: int = 8) -> tuple[str, float]:
     probs = (ctypes.c_float * n_langs)()
     restricted = (ctypes.c_float * n_langs)()
     for s in win_starts:
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
         seg = np.ascontiguousarray(speech[s : s + win], dtype=np.float32)
         rc = nat.lib.tinylid_predict_parallel(
             lid_h,
@@ -552,18 +562,19 @@ def transcribe(
     language: str | None = None,
     on_progress: Callable[[float, str, list[Cue]], None] | None = None,
     log: Callable[[str], None] = print,
+    cancel: threading.Event | None = None,
 ) -> tuple[list[Cue], str]:
     """Return (cues, language). Runs on CPU using TinyASR."""
     if language == "mixed":
-        raise SublocError("Mixed-language videos need Whisper — switch Quality to Best or Balanced.")
+        raise SublocError("Mixed-language videos need Whisper — switch Speech to Best or Balanced.")
     if dll() is None:
-        raise SublocError("TinyASR isn't installed in this build. Switch Quality to Best or Balanced (Whisper).")
-    ensure_core()
+        raise SublocError("TinyASR isn't installed in this build. Switch Speech to Best or Balanced (Whisper).")
+    ensure_core(cancel=cancel)
     if not language:
-        language, share = detect_language(audio)
+        language, share = detect_language(audio, cancel=cancel)
         log(f"  detected language: {language} ({share:.0%} of samples)")
-    code, pack = ensure_pack(language, log=log)
-    nat, model_h = _get_model(pack)
+    code, pack = ensure_pack(language, log=log, cancel=cancel)
+    nat, model_h = _get_model(pack, cancel=cancel)
     so_far: list[Cue] = []
 
     def on_chunk(frac: float, batch: list[dict]) -> None:

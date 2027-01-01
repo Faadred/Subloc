@@ -37,6 +37,7 @@ def burn(
     out: Path,
     on_progress: Callable[[float], None] = lambda f: None,
     cancel: threading.Event | None = None,
+    audio_track: int = 0,
 ) -> Path:
     cancel = cancel or threading.Event()
     info = probe(video)
@@ -48,8 +49,9 @@ def burn(
         last_error = ""
         for enc in _encoders():
             cmd = [_bin("ffmpeg"), "-nostdin", "-y", "-v", "error", "-progress", "pipe:1", "-i", str(video.resolve()),
-                   "-map", "0:v:0", "-map", "0:a:0?", "-vf", "subtitles=burn.ass", *enc, "-pix_fmt", "yuv420p",
-                   "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(partial.resolve())]  # fmt: skip
+                   "-map", "0:v:0", "-map", f"0:a:{audio_track}?", "-vf", "subtitles=burn.ass", *enc,
+                   "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+                   str(partial.resolve())]  # fmt: skip
             ff = proc.popen(cmd, cwd=tmp, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             assert ff.stdout is not None
             for line in ff.stdout:

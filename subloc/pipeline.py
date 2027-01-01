@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from . import download
 from .asr import rescue, transcribe, unload_model
 from .errors import SublocError, friendly_os_error
 from .glossary import Glossary, Term, merge_into
@@ -173,7 +174,7 @@ def run(
 
         turns = None
         try:
-            proj.asr_cues, proj.language = transcribe(audio, opt.asr_model, opt.source, prog, rep.log)
+            proj.asr_cues, proj.language = transcribe(audio, opt.asr_model, opt.source, prog, rep.log, cancel=cancel)
             # Who speaks when, now (Whisper is still loaded): the speech it heard guides the rescue pass, and the
             # voices step reuses it.
             turns = _speech_turns(opt, audio, rep, cancel)
@@ -189,6 +190,8 @@ def run(
             if extra:
                 proj.asr_cues = sorted([*proj.asr_cues, *extra], key=lambda c: c.start)
                 rep.log(f"  {len(extra)} quiet line(s) found on a second listen")
+        except download.Cancelled as e:
+            raise Cancelled() from e
         finally:
             if not opt.keep_asr_loaded:
                 unload_model()

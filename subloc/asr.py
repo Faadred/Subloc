@@ -1,6 +1,7 @@
 """Speech → timed source-language cues (faster-whisper + Silero VAD)."""
 
 import re
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -53,13 +54,14 @@ def transcribe(
     language: str | None = None,
     on_progress: Callable[[float, str, list[Cue]], None] | None = None,
     log: Callable[[str], None] = print,
+    cancel: threading.Event | None = None,
 ) -> tuple[list[Cue], str]:
     """Return (cues, language). language=None → vote across the video; "mixed" → per-chunk languages.
     Progress callback gets (fraction, latest_text, cues_so_far)."""
     if model_name == "tinyasr":
         from . import tinyasr
 
-        return tinyasr.transcribe(audio, language, on_progress, log)
+        return tinyasr.transcribe(audio, language, on_progress, log, cancel=cancel)
     model = load_model(model_name)
     total = len(audio) / SAMPLE_RATE
     cues: list[Cue] = []

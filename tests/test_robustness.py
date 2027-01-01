@@ -36,7 +36,7 @@ class FakeLLM:
 
 def test_unreachable_server_fails_fast_with_a_clear_message():
     t0 = time.time()
-    with pytest.raises(TranslatorUnavailable, match="Can't reach LM Studio"):
+    with pytest.raises(TranslatorUnavailable, match="Can't reach the translator server"):
         LMStudio("http://127.0.0.1:9").list_models()
     assert time.time() - t0 < 10
 

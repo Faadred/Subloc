@@ -113,8 +113,8 @@ class BuiltinEngine:
             cmd = [str(exe), "-m", str(self.model), "--host", "127.0.0.1", "--port", str(self.port),
                    "-ngl", "99" if self.use_gpu else "0", "-c", str(self.ctx * self.parallel),
                    "--parallel", str(self.parallel), "--jinja", "--no-webui"]  # fmt: skip
-            log = self.log_path.open("w", encoding="utf-8", errors="replace")
-            self.proc = proc.popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env)
+            with self.log_path.open("w", encoding="utf-8", errors="replace") as log:
+                self.proc = proc.popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env)
             deadline = time.time() + timeout
             while time.time() < deadline:
                 if self.proc.poll() is not None:
@@ -125,10 +125,14 @@ class BuiltinEngine:
                 except httpx.HTTPError:
                     pass
                 time.sleep(0.5)
-            self.stop()
+            self._stop_locked()
             raise SublocError("The built-in translator took too long to start.", self._log_tail())
 
     def stop(self) -> None:
+        with self._lock:
+            self._stop_locked()
+
+    def _stop_locked(self) -> None:
         if self.proc is None:
             return
         if self.proc.poll() is None:

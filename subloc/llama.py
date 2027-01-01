@@ -9,6 +9,7 @@ makes sure it starts, then switches to it. The build it replaces is kept for Und
 """
 
 import hashlib
+import os
 import re
 import shutil
 import subprocess
@@ -161,9 +162,13 @@ def newer(build: Build | None, have: dict[str, str]) -> list[str]:
 
 def _check(d: Path, tag: str) -> None:
     """The new llama-server starts and says which build it is."""
+    from .engine import _nvidia_dirs
+
+    env = dict(os.environ)
+    env["PATH"] = ";".join([str(d), *_nvidia_dirs(), env.get("PATH", "")])
     try:
         out = proc.run([str(d / "llama-server.exe"), "--version"], capture_output=True, text=True, timeout=60,
-                       cwd=str(d))  # fmt: skip
+                       cwd=str(d), env=env)  # fmt: skip
     except (OSError, subprocess.SubprocessError) as e:
         raise SublocError("The new translator engine didn't start; Subloc keeps the one it has.", str(e)) from e
     text = (out.stdout or "") + (out.stderr or "")
