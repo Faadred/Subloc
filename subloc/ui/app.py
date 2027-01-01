@@ -4,7 +4,6 @@ back through Qt signals (queued onto the UI thread)."""
 import bisect
 import contextlib
 import ctypes
-import inspect
 import json
 import os
 import shutil
@@ -201,8 +200,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         lay.setSpacing(0)
         self.top = TopBar()
         self.top.navigate.connect(self.show_page)
-        if hasattr(self.top, "open_job"):
-            self.top.open_job.connect(self._open_active_job)  # type: ignore[attr-defined]
+        self.top.open_job.connect(self._open_active_job)
         lay.addWidget(self.top)
         self.stack = QStackedWidget()
         self.home, self.jobp, self.queuep, self.settingsp = HomePage(), JobPage(), QueuePage(), SettingsPage()
@@ -353,17 +351,10 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         self._seen[name] = t
         return changed
 
-    def _set_active_pill(self, title: str | None, badge: str = "") -> None:
-        if hasattr(self.top, "set_active_video"):
-            self.top.set_active_video(title, badge)  # type: ignore[attr-defined]
-
-    def _select_job_tab(self) -> None:
-        self.top.select("job" if "job" in self.top.buttons else "home")
-
     def _open_active_job(self) -> None:
         if self.video is not None:
             self.stack.setCurrentWidget(self.jobp)
-            self._select_job_tab()
+            self.top.select("job")
 
     # ---------------------------------------------------------------- settings
 
@@ -607,9 +598,9 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
             j.update_filter_ui()
             self._update_timeline()
             j.set_state("ready")
-        self._set_active_pill(video.name)
+        self.top.set_active_video(video.name)
         self.stack.setCurrentWidget(j)
-        self._select_job_tab()
+        self.top.select("job")
         self.preview_at(min(info.duration * 0.1, 60.0))
 
     def _load_project(self) -> Project | None:
@@ -738,12 +729,12 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
             st.set("audio", "done", tr("Read"))
             st.set("transcribe", "now", f"{frac:.0%}" if frac else tr("Starting…"))
             if self.video and frac:
-                self._set_active_pill(self.video.name, f"{frac:.0%}")
+                self.top.set_active_video(self.video.name, f"{frac:.0%}")
         elif name == "voices":  # after listening: shown in the Listening box
             st.set("audio", "done", tr("Read"))
             st.set("transcribe", "now", tr("Voices {n}", n=f"{frac:.0%}") if frac else tr("Speakers…"))
             if self.video and frac:
-                self._set_active_pill(self.video.name, f"{frac:.0%}")
+                self.top.set_active_video(self.video.name, f"{frac:.0%}")
         elif name == "listeners":  # before translating: shown in the Translating box
             for k, v in (("audio", tr("Read")), ("transcribe", tr("{n} lines", n=len(self.cues)))):
                 if st.boxes[k].state != "done":
@@ -752,7 +743,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
                 st.set("names", "done", tr("Skipped"))
             st.set("translate", "now", tr("Scenes {n}", n=f"{frac:.0%}"))
             if self.video and frac:
-                self._set_active_pill(self.video.name, f"{frac:.0%}")
+                self.top.set_active_video(self.video.name, f"{frac:.0%}")
         elif name == "names":
             st.set("audio", "done", tr("Read"))
             if self.jobp.stages.boxes["transcribe"].state != "done":
@@ -767,7 +758,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
                 st.set("names", "done", tr("Skipped") if frac else "—")
             st.set("translate", "now", f"{frac:.0%}")
             if self.video and frac:
-                self._set_active_pill(self.video.name, f"{frac:.0%}")
+                self.top.set_active_video(self.video.name, f"{frac:.0%}")
             if frac > 0.03:
                 left = (time.time() - self.started) / frac * (1 - frac)
                 self.jobp.eta.setText(tr("about {n} min left", n=max(1, round(left / 60))))
@@ -808,7 +799,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         self._update_awake()
         self.home.set_live(None)
         if self.video:
-            self._set_active_pill(self.video.name, "")
+            self.top.set_active_video(self.video.name, "")
         self._show_recent()  # the project file changed: new status on its row
         if self.video:
             self._library_video_done(self.video)
@@ -1476,19 +1467,16 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
 
         def work() -> None:
             try:
-                if "audio_track" in inspect.signature(burn).parameters:
-                    burn(
-                        video,
-                        cues,
-                        style,
-                        target,
-                        Path(dest),
-                        lambda f: bus.burn_progress.emit(f),
-                        cancel,
-                        audio_track=audio_track,
-                    )  # type: ignore[call-arg]
-                else:
-                    burn(video, cues, style, target, Path(dest), lambda f: bus.burn_progress.emit(f), cancel)
+                burn(
+                    video,
+                    cues,
+                    style,
+                    target,
+                    Path(dest),
+                    lambda f: bus.burn_progress.emit(f),
+                    cancel,
+                    audio_track=audio_track,
+                )
                 bus.burn_done.emit(dest, "")
             except Exception as e:
                 bus.burn_done.emit(dest, str(e) or type(e).__name__)

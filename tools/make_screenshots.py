@@ -37,10 +37,11 @@ LINES = [
 
 def make_demo(folder: Path) -> Path:
     from subloc.glossary import Glossary, Term
+    from subloc.media import _bin
     from subloc.models import Cue, Project
 
     video = folder / "The Long Road - Episode 3.mkv"
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+    subprocess.run([_bin("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
                     "gradients=s=1920x1080:c0=0x3c4a55:c1=0x1a1e23:c2=0x4a3f36:n=3:speed=0.01:d=480",
                     "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "480", "-c:v", "libx264",
                     "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", str(video)], check=True)  # fmt: skip
@@ -63,6 +64,7 @@ def make_recent(folder: Path, main_video: Path) -> None:
 
     import subloc.ui.pages as pages
     from subloc import recent
+    from subloc.media import _bin
     from subloc.models import Cue, Project
 
     data = folder / "data"
@@ -77,7 +79,7 @@ def make_recent(folder: Path, main_video: Path) -> None:
     items: list = []
     for name, colours, share, hours in demos:
         v = folder / name
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+        subprocess.run([_bin("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
                         f"gradients=s=1280x720:c0={colours}:n=3:speed=0.02:d=40", "-t", "40", "-c:v", "libx264",
                         "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(v)], check=True)  # fmt: skip
         if share is not None:
@@ -203,8 +205,11 @@ def main() -> None:
     working._wait_frame = True  # type: ignore[attr-defined]
 
     def review():
+        from PySide6.QtWidgets import QAbstractItemView
+
         w = state["w"]
         w.job = None
+        w.top.set_active_video(video.name, "")
         w.jobp.player.shutdown()
         w.jobp.preview.set_frame(None)
         proj = w._load_project()
@@ -215,6 +220,7 @@ def main() -> None:
         w.jobp.display.setCurrentWidget(w.jobp.preview)  # the player surface can't be captured; show a frame
         w._set_now(proj.cues[6])
         w.jobp.view.open_editor(7)
+        w.jobp.view.scrollTo(w.jobp.lines.index(6), QAbstractItemView.ScrollHint.PositionAtCenter)
 
     review._wait_frame = True  # type: ignore[attr-defined]
 

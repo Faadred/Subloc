@@ -641,7 +641,11 @@ class JobPage(QWidget):
         self.name_area.setWidgetResizable(True)
         self.name_area.setFrameShape(QFrame.Shape.NoFrame)
         self.name_area.setMaximumHeight(84)
+        self.name_area.setStyleSheet("QScrollArea { background: transparent; }")
+        self.name_area.viewport().setAutoFillBackground(False)
         self.name_holder = QWidget()
+        self.name_holder.setObjectName("nameHolder")
+        self.name_holder.setStyleSheet("QWidget#nameHolder { background: transparent; }")
         self.name_flow = FlowLayout(self.name_holder)
         self.name_area.setWidget(self.name_holder)
         nl.addWidget(self.name_area)
@@ -654,14 +658,11 @@ class JobPage(QWidget):
         self.view.viewport().update()
 
     def _apply_filter(self, *_args: object) -> None:
-        if hasattr(self.lines, "set_filter"):
-            self.lines.set_filter(self.search_box.text(), self.untranslated_btn.isChecked())  # type: ignore[attr-defined]
+        self.lines.set_filter(self.search_box.text(), self.untranslated_btn.isChecked())
         self.update_filter_ui()
 
     def update_filter_ui(self) -> None:
-        untranslated = (
-            int(self.lines.untranslated_count()) if hasattr(self.lines, "untranslated_count") else 0  # type: ignore[attr-defined]
-        )
+        untranslated = self.lines.untranslated_count()
         self.untranslated_btn.setVisible(untranslated > 0 or self.untranslated_btn.isChecked())
 
     def reset_filter(self) -> None:
@@ -671,8 +672,7 @@ class JobPage(QWidget):
         self.untranslated_btn.setChecked(False)
         self.search_box.blockSignals(False)
         self.untranslated_btn.blockSignals(False)
-        if hasattr(self.lines, "set_filter"):
-            self.lines.set_filter("", False)  # type: ignore[attr-defined]
+        self.lines.set_filter("", False)
         self.update_filter_ui()
 
     # ---------- states

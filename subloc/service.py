@@ -9,7 +9,6 @@ share.
 """
 
 import glob
-import inspect
 import threading
 import time
 import uuid
@@ -494,10 +493,7 @@ def submit_burn(jobs: Jobs, video: Path, st: Settings, style: SubStyle | None, o
             job.progress = job.videos[0].progress = f
 
         audio_track = int(proj.meta.get("source", {}).get("audio", 0) or 0)
-        if "audio_track" in inspect.signature(burn).parameters:
-            burn(video, proj.cues, style or DEFAULT, target, dest, progress, job.cancel, audio_track=audio_track)  # type: ignore[call-arg]
-        else:
-            burn(video, proj.cues, style or DEFAULT, target, dest, progress, job.cancel)
+        burn(video, proj.cues, style or DEFAULT, target, dest, progress, job.cancel, audio_track=audio_track)
         job.videos[0].status, job.videos[0].files = "done", [str(dest)]
         job.result = {"output": str(dest)}
 
