@@ -78,7 +78,8 @@ class BuiltinEngine:
     def __init__(self, model: Path, backend: str = "auto", use_gpu: bool = True, parallel: int = 2,
                  ctx_per_request: int = 8192):  # fmt: skip
         self.model, self.backend, self.use_gpu = model, backend, use_gpu
-        self.parallel, self.ctx = parallel, ctx_per_request
+        self.parallel = max(1, min(4, int(parallel)))
+        self.ctx = max(2048, min(65536, int(ctx_per_request)))
         self.proc: subprocess.Popen | None = None
         self.port = 0
         self._lock = threading.Lock()

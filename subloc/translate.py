@@ -1,6 +1,7 @@
 """Batch translation of numbered cues through a local LLM. Timestamps never leave the app."""
 
 import json
+import math
 import re
 import threading
 import time
@@ -348,10 +349,11 @@ def translate(
         system += f"\n\nAdditional translation instructions:\n{custom_instructions.strip()}"
     if video_note.strip():
         system += f"\n\nContext for this video:\n{video_note.strip()}"
-    temp = max(0.0, min(1.0, float(temperature)))
-    before_n = max(0, int(context_before))
-    after_n = max(0, int(context_after))
-    size_n = max(1, int(batch_size))
+    raw_temp = float(temperature)
+    temp = max(0.0, min(1.0, raw_temp)) if math.isfinite(raw_temp) else 0.3
+    before_n = max(0, min(30, int(context_before)))
+    after_n = max(0, min(15, int(context_after)))
+    size_n = max(1, min(60, int(batch_size)))
     pos = {c.id: i for i, c in enumerate(cues)}
     flags = {c.id: f for c, f in zip(cues, continuation_flags(cues), strict=True)}
 

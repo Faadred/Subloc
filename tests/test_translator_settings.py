@@ -180,6 +180,66 @@ def test_lmstudio_api_key_header_and_no_leak():
     assert secret not in str(exc_conn.value)
     assert secret not in (exc_conn.value.detail or "")
 
+    # list_models() converts 401/500 into scrubbed SublocError and falls back on 405.
+    for status_code in (401, 500):
+
+        def err_handler(req: httpx.Request, code: int = status_code) -> httpx.Response:
+            return httpx.Response(code, text=f"bad key {secret}")
+
+        c.http = httpx.Client(
+            transport=httpx.MockTransport(err_handler), base_url="http://fake", headers=c.http.headers
+        )
+        with pytest.raises(SublocError) as exc_lm:
+            c.list_models()
+        assert str(status_code) in str(exc_lm.value)
+        assert secret not in str(exc_lm.value)
+        assert secret not in (exc_lm.value.detail or "")
+
+    # 405 on /api/v0/models falls back to /v1/models; invalid JSON becomes scrubbed SublocError.
+    def m405_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/v0/models":
+            return httpx.Response(405, text="method not allowed")
+        return httpx.Response(200, json={"data": [{"id": "chat-1"}, {"id": "text-embed"}]})
+
+    c.http = httpx.Client(transport=httpx.MockTransport(m405_handler), base_url="http://fake", headers=c.http.headers)
+    models = c.list_models()
+    assert [m.id for m in models] == ["chat-1"]
+
+    def bad_json_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/v0/models":
+            return httpx.Response(405, text="method not allowed")
+        return httpx.Response(200, text=f"not json {secret}")
+
+    c.http = httpx.Client(
+        transport=httpx.MockTransport(bad_json_handler), base_url="http://fake", headers=c.http.headers
+    )
+    with pytest.raises(SublocError) as exc_json:
+        c.list_models()
+    assert secret not in str(exc_json.value)
+    assert secret not in (exc_json.value.detail or "")
+
+    def bad_v0_json_handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=f"broken {secret}")
+
+    c.http = httpx.Client(
+        transport=httpx.MockTransport(bad_v0_json_handler), base_url="http://fake", headers=c.http.headers
+    )
+    with pytest.raises(SublocError) as exc_v0:
+        c.list_models()
+    assert secret not in str(exc_v0.value)
+    assert secret not in (exc_v0.value.detail or "")
+
+
+def test_builtin_engine_clamps_parallel_and_ctx(tmp_path):
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"gguf")
+    eng_low = engine.BuiltinEngine(model, parallel=0, ctx_per_request=0)
+    assert eng_low.parallel == 1
+    assert eng_low.ctx == 2048
+    eng_high = engine.BuiltinEngine(model, parallel=99, ctx_per_request=999999)
+    assert eng_high.parallel == 4
+    assert eng_high.ctx == 65536
+
 
 def test_default_system_prompt_and_alias():
     assert translate._system is translate.default_system_prompt
@@ -295,6 +355,29 @@ def test_translate_respects_batch_context_temperature_and_prompts():
     assert gcalls[0][0].startswith("Custom given prompt.")
     assert translate.GIVEN_RULE in gcalls[0][0]
     assert gcalls[0][1] == 0.0
+
+    # NaN temperature falls back to 0.3 instead of clamping to 1.0.
+    ncues = [Cue(id=1, start=0.0, end=1.0, text="Hello.")]
+    ntemps = []
+
+    class FakeNanClient:
+        def chat(self, model, messages, json_schema=None, temperature=0.2, reasoning="none"):
+            ntemps.append(temperature)
+            return json.dumps({"lines": [{"id": 1, "src": "Hello", "text": "مرحبا"}]})
+
+    translate.translate(
+        ncues,
+        FakeNanClient(),  # type: ignore[arg-type]
+        "m",
+        "en",
+        "ar",
+        workers=1,
+        temperature=float("nan"),
+        context_before=999,
+        context_after=999,
+        batch_size=999,
+    )
+    assert ntemps == [0.3]
 
 
 def test_pipeline_forwards_options_and_api_key(monkeypatch, tmp_path):

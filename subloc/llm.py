@@ -44,24 +44,36 @@ class LMStudio:
     def _scrub(self, text: str) -> str:
         return text.replace(self.api_key, "***") if self.api_key else text
 
+    def _check_status(self, r: httpx.Response) -> None:
+        if r.status_code >= 400:
+            raise SublocError(f"The translator server returned an error ({r.status_code}).", self._scrub(r.text[:500]))
+
     def list_models(self) -> list[ModelInfo]:
         """Chat-capable models (LLM/VLM), loaded ones first. Uses LM Studio's richer endpoint when
         available, else the standard OpenAI one (llama-server, Ollama: every listed model counts as loaded)."""
         r = self._request("GET", "/api/v0/models")
-        if r.status_code == 404:
+        if r.status_code in (404, 405):
             r = self._request("GET", "/v1/models")
-            r.raise_for_status()
-            return [
-                ModelInfo(m["id"], False, True, None)
-                for m in r.json().get("data", [])
-                if "embed" not in m["id"].lower()
+            self._check_status(r)
+            try:
+                data = r.json().get("data", [])
+                return [ModelInfo(m["id"], False, True, None) for m in data if "embed" not in m["id"].lower()]
+            except (ValueError, KeyError, TypeError, AttributeError) as e:
+                raise SublocError(
+                    "The translator server sent an answer Subloc couldn't read.", self._scrub(r.text[:500])
+                ) from e
+        self._check_status(r)
+        try:
+            data = r.json()["data"]
+            models = [
+                ModelInfo(m["id"], m["type"] == "vlm", m.get("state") == "loaded", m.get("quantization"))
+                for m in data
+                if m.get("type") in ("llm", "vlm")
             ]
-        r.raise_for_status()
-        models = [
-            ModelInfo(m["id"], m["type"] == "vlm", m.get("state") == "loaded", m.get("quantization"))
-            for m in r.json()["data"]
-            if m.get("type") in ("llm", "vlm")
-        ]
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            raise SublocError(
+                "The translator server sent an answer Subloc couldn't read.", self._scrub(r.text[:500])
+            ) from e
         return sorted(models, key=lambda m: not m.loaded)
 
     def _request(self, method: str, path: str, **kw) -> httpx.Response:
