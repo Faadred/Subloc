@@ -49,13 +49,17 @@ def _is_junk(text: str) -> bool:
 
 def transcribe(
     audio: np.ndarray,
-    model_name: str = "large-v3",
+    model_name: str = "tinyasr",
     language: str | None = None,
     on_progress: Callable[[float, str, list[Cue]], None] | None = None,
     log: Callable[[str], None] = print,
 ) -> tuple[list[Cue], str]:
     """Return (cues, language). language=None → vote across the video; "mixed" → per-chunk languages.
     Progress callback gets (fraction, latest_text, cues_so_far)."""
+    if model_name == "tinyasr":
+        from . import tinyasr
+
+        return tinyasr.transcribe(audio, language, on_progress, log)
     model = load_model(model_name)
     total = len(audio) / SAMPLE_RATE
     cues: list[Cue] = []
@@ -131,10 +135,13 @@ def load_model(name: str):
 
 
 def unload_model() -> None:
-    """Free Whisper's VRAM (~4 GB) before translation so the LLM isn't pushed into shared memory."""
+    """Free Whisper's VRAM (~4 GB) and TinyASR's memory before translation."""
     import gc
 
+    from . import tinyasr
+
     _models.clear()
+    tinyasr.unload()
     gc.collect()
 
 
@@ -206,12 +213,17 @@ def rescue(
     audio: np.ndarray,
     cues: list[Cue],
     language: str | None,
-    model_name: str = "large-v3",
+    model_name: str = "tinyasr",
     speech: list[tuple[float, float]] | None = None,
     should_stop: Callable[[], bool] = lambda: False,
 ) -> list[Cue]:
-    """New lines for speech that has none: Whisper on each uncovered piece of `speech` (default: a sensitive
-    VAD), made louder, with stricter checks than the first pass. `language` "mixed": detected per piece."""
+    """New lines for speech that has none: Whisper (or TinyASR) on each uncovered piece of `speech` (default:
+    a sensitive VAD), made louder, with stricter checks than the first pass. `language` "mixed": detected per
+    piece."""
+    if model_name == "tinyasr":
+        from . import tinyasr
+
+        return tinyasr.rescue(audio, cues, language, speech, should_stop)
     total = len(audio) / SAMPLE_RATE
     pieces = uncovered(speech if speech is not None else sensitive_speech(audio), cues, total)
     if not pieces:

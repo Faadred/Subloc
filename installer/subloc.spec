@@ -42,12 +42,14 @@ def version_info(description: str, filename: str) -> VSVersionInfo:
 datas = [(str(ROOT / "subloc" / "assets"), "subloc/assets")]
 datas += collect_data_files("faster_whisper")  # its voice-detection model (silero_vad_*.onnx)
 datas += copy_metadata("subloc")  # its version, shown in About and by --version
-for part in ("mpv", "ffmpeg", "llama/vulkan", "nemo-speech"):
+for part in ("mpv", "ffmpeg", "llama/vulkan", "nemo-speech", "tinyasr"):
     if not (ROOT / "vendor" / part).exists():
         raise SystemExit(f"vendor/{part} is missing: run tools/fetch_vendor.py first")
 datas += [(str(ROOT / "vendor" / "mpv"), "vendor/mpv"), (str(ROOT / "vendor" / "ffmpeg"), "vendor/ffmpeg")]
 # NeMo-Speech.cpp (Vulkan build, ~60 MB): who speaks when (subloc/voices.py); its model comes as a download.
 datas += [(str(ROOT / "vendor" / "nemo-speech"), "vendor/nemo-speech")]
+# TinyASR (native Rust DLL, ~1.2 MB): fast CPU speech recognition (subloc/tinyasr.py); packs download on demand.
+datas += [(str(ROOT / "vendor" / "tinyasr"), "vendor/tinyasr")]
 # llama.cpp: the Vulkan build only (AMD, Intel, processor), and only llama-server + its libraries. The NVIDIA build
 # is downloaded by Setup on NVIDIA PCs that use the built-in translator (subloc/cuda.py).
 sys.path.insert(0, str(ROOT))

@@ -1,6 +1,5 @@
-"""First-run setup: language → this PC → translator → install → done. Re-runnable from Settings."""
+"""First-run setup: language → translator → install → done. Re-runnable from Settings."""
 
-import os
 import threading
 from pathlib import Path
 
@@ -21,8 +20,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import FROZEN, cuda, hardware, voices
-from ..catalog import PRESETS, SPEECH, TRANSLATORS, Preset, TranslatorModel, recommend
+from .. import FROZEN, cuda, hardware, tinyasr
+from ..catalog import DEFAULT_SPEECH, DEFAULT_TRANSLATOR, SPEECH, TRANSLATORS, TranslatorModel
 from ..config import Config, models_dir
 from ..download import Cancelled, download
 from ..llm import LMStudio
@@ -114,12 +113,11 @@ class SetupWizard(QDialog):
     def __init__(self, parent=None, cfg: Config | None = None):
         super().__init__(parent)
         self.setWindowTitle(tr("Setup"))
-        self.resize(980, 700)
+        self.resize(980, 680)
         self.setStyleSheet(f"QDialog {{ background: {t.BG}; }}")
         self.cfg = cfg or Config.load()
         self.bus = _Bus()
         self.hw: hardware.Hardware | None = None
-        self.preset: Preset = PRESETS["balanced"]
         self.provider = self.cfg.provider if self.cfg.setup_done else "builtin"
         self.custom_model: Path | None = None
         self.chosen: TranslatorModel | None = None  # a model found on Hugging Face (downloaded in Install)
@@ -130,7 +128,7 @@ class SetupWizard(QDialog):
         root = QVBoxLayout(self)
         root.setContentsMargins(36, 26, 36, 26)
         root.setSpacing(18)
-        self.steps = Step(5)
+        self.steps = Step(4)
         root.addWidget(self.steps)
         self.stack = QStackedWidget()
         root.addWidget(self.stack, 1)
@@ -148,7 +146,6 @@ class SetupWizard(QDialog):
         root.addLayout(nav)
 
         self.stack.addWidget(self._page_welcome())
-        self.stack.addWidget(self._page_pc())
         self.stack.addWidget(self._page_translator())
         self.stack.addWidget(self._page_install())
         self.stack.addWidget(self._page_done())
@@ -209,37 +206,6 @@ class SetupWizard(QDialog):
         lay.addStretch()
         return w
 
-    def _page_pc(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.setSpacing(14)
-        lay.addWidget(label("Your PC", "hero"))
-        self.hw_label = label("Checking this computer…", "muted")
-        lay.addWidget(self.hw_label)
-        cards = QHBoxLayout()
-        cards.setSpacing(12)
-        self.preset_cards: dict[str, Card] = {}
-        for key, p in PRESETS.items():
-            sp, trm = SPEECH[p.speech], TRANSLATORS[p.translator]
-            c = Card(
-                tr(p.label),
-                [
-                    tr("Speech: Whisper {m}", m=sp.id),
-                    tr("Translator: {m}", m=trm.label),
-                    tr("Download: about {n} GB", n=f"{p.download_gb:.1f}"),
-                    tr(p.speed),
-                ],
-            )
-            c.clicked.connect(lambda k=key: self._pick_preset(k))
-            self.preset_cards[key] = c
-            cards.addWidget(c)
-        lay.addLayout(cards)
-        self.preset_note = label("", "faint")
-        self.preset_note.setWordWrap(True)
-        lay.addWidget(self.preset_note)
-        lay.addStretch()
-        return w
-
     def _page_translator(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
@@ -251,7 +217,7 @@ class SetupWizard(QDialog):
         self.builtin_card = Card(
             tr("Built-in"),
             [
-                tr("Subloc installs and runs the translator itself. No other app needed."),
+                tr("Subloc installs and runs Gemma4-E4B itself. No other app needed."),
                 tr("Works offline after setup."),
             ],
             tr("Recommended"),
@@ -299,6 +265,9 @@ class SetupWizard(QDialog):
         self.test_result = Banner()
         sl.addWidget(self.test_result)
         lay.addWidget(self.server_extra)
+
+        self.hw_label = label("Checking this computer…", "faint")
+        lay.addWidget(self.hw_label)
         lay.addStretch()
         self._pick_provider(self.provider)
         return w
@@ -355,10 +324,10 @@ class SetupWizard(QDialog):
     def _go(self, i: int) -> None:
         self.stack.setCurrentIndex(i)
         self.steps.set(i)
-        self.back_btn.setVisible(0 < i < 4 and not self.installing)
+        self.back_btn.setVisible(0 < i < 3 and not self.installing)
         self.next_btn.setEnabled(True)
-        self.next_btn.setText({3: tr("Install"), 4: tr("Open Subloc")}.get(i, tr("Next")))
-        if i == 3:
+        self.next_btn.setText({2: tr("Install"), 3: tr("Open Subloc")}.get(i, tr("Next")))
+        if i == 2:
             self._prepare_install()
 
     def back(self) -> None:
@@ -367,55 +336,27 @@ class SetupWizard(QDialog):
 
     def next(self) -> None:
         i = self.stack.currentIndex()
-        if i == 2 and self.provider == "server" and not self.url.text().strip():
+        if i == 1 and self.provider == "server" and not self.url.text().strip():
             self.test_result.say(tr("Enter the server address first."), "warning")
             return
-        if i == 3:
+        if i == 2:
             if self.installing:
                 self.cancel.set()
                 return
             self._install()
             return
-        if i == 4:
+        if i == 3:
             self._save()
             self.accept()
             return
         self._go(i + 1)
 
-    # ---------------------------------------------------------------- PC + presets
+    # ---------------------------------------------------------------- PC detection
 
     def _on_hw(self, hw: hardware.Hardware) -> None:
         self.hw = hw
         free = hardware.free_disk_gb(models_dir())
         self.hw_label.setText(tr("Found: {hw} · {free} GB free disk", hw=hw.summary, free=f"{free:.0f}"))
-        rec = recommend(hw)
-        for key, card in self.preset_cards.items():
-            card.tag.setText(tr("Recommended for this PC"))
-            card.tag.setVisible(key == rec.key)
-        self._pick_preset(rec.key)
-
-    def _pick_preset(self, key: str) -> None:
-        self.preset = PRESETS[key]
-        for k, c in self.preset_cards.items():
-            c.set_selected(k == key)
-        trm = TRANSLATORS[self.preset.translator]
-        if self.hw and self.hw.nvidia and self.hw.vram_gb < trm.min_vram_gb:
-            self.preset_note.setText(
-                tr(
-                    "This translator needs about {n} GB of graphics memory; on this PC it "
-                    "will run partly on the processor and be slower.",
-                    n=f"{trm.min_vram_gb:.0f}",
-                )
-            )
-        elif self.hw and not self.hw.nvidia:
-            self.preset_note.setText(
-                tr(
-                    "No NVIDIA graphics card found: everything runs on the processor or "
-                    "built-in graphics. It works, just slower."
-                )
-            )
-        else:
-            self.preset_note.setText("")
 
     # ---------------------------------------------------------------- translator choice
 
@@ -443,7 +384,7 @@ class SetupWizard(QDialog):
             self.model_file_label.setText(f"{self.chosen.label} · {self.chosen.size_gb:.1f} GB")
 
     def _translator(self) -> TranslatorModel:
-        return self.chosen or TRANSLATORS[self.preset.translator]
+        return self.chosen or TRANSLATORS[DEFAULT_TRANSLATOR]
 
     def _test(self) -> None:
         url = self.url.text().strip()
@@ -473,17 +414,16 @@ class SetupWizard(QDialog):
 
     def _items(self) -> list[tuple[str, str, float, bool]]:
         """(key, title, size GB, already present)"""
-        sp = SPEECH[self.preset.speech]
+        sp = SPEECH[DEFAULT_SPEECH]
         items = []
         if self.hw and self.hw.nvidia and FROZEN:
             # The installed app: the NVIDIA libraries come as a download, unless the PC already has them (Setup ran
             # before, or NVIDIA's CUDA Toolkit + cuDNN are installed). The source tree has them in .venv.
             present = cuda.installed() or bool(cuda.system_dirs())
             items.append(("cuda", tr("NVIDIA graphics card support (CUDA)"), cuda.DOWNLOAD_GB, present))
-        items.append(("speech", tr("Speech recognition · Whisper {m}", m=sp.id), sp.size_gb, _whisper_present(sp.id)))
-        if voices.exe() is not None:  # small (~0.12 GB): who speaks each line, man or woman (subloc.voices)
-            items.append(("voices", tr("Speakers and voices · who speaks, man or woman"), voices.DOWNLOAD_GB,
-                          voices.installed()))  # fmt: skip
+        items.append(
+            ("speech", tr("Speech recognition · TinyASR (common languages)"), sp.size_gb, tinyasr.setup_installed())
+        )
         if self.provider == "builtin" and self.hw and self.hw.nvidia and FROZEN:
             # The installer carries only the Vulkan/processor build of llama.cpp; NVIDIA's comes as a download.
             items.append(("llama_cuda", tr("Built-in translator · engine for NVIDIA cards"), cuda.LLAMA_CUDA_SIZE / 1e9,
@@ -555,10 +495,10 @@ class SetupWizard(QDialog):
         self.next_btn.setObjectName("")
         self.next_btn.setStyleSheet("")
         items = [(k, s) for k, _, s, present in self._items() if not present]
-        preset, bus, cancel, trm = self.preset, self.bus, self.cancel, self._translator()
+        bus, cancel, trm = self.bus, self.cancel, self._translator()
 
         def work() -> None:
-            for key, size in items:
+            for key, _size in items:
                 try:
                     if key == "llama_cuda":
                         cuda.install_llama(
@@ -574,16 +514,12 @@ class SetupWizard(QDialog):
                             ),
                             cancel,
                         )
-                    elif key == "voices":
-                        voices.install(
+                    elif key == "speech":
+                        tinyasr.install_setup(
                             lambda done, total: bus.progress.emit(
-                                "voices", done / max(total, 1), f"{done / 1e9:.2f} / {total / 1e9:.2f} GB"
+                                "speech", done / max(total, 1), f"{done / 1e6:.0f} / {total / 1e6:.0f} MB"
                             ),
                             cancel,
-                        )
-                    elif key == "speech":
-                        _fetch_whisper(
-                            SPEECH[preset.speech].id, size, lambda f, d: bus.progress.emit("speech", f, d), cancel
                         )
                     else:
                         download(
@@ -631,7 +567,7 @@ class SetupWizard(QDialog):
         self.next_btn.style().polish(self.next_btn)
         if all(bar.value() >= 1000 for _, bar, _ in self.rows.values()):
             self._finish_summary()
-            self._go(4)
+            self._go(3)
         else:
             self.next_btn.setText(tr("Install"))
             self.back_btn.setVisible(True)
@@ -643,7 +579,7 @@ class SetupWizard(QDialog):
         else:
             translator = tr("your server at {url}", url=self.url.text().strip())
         self.done_summary.setText(
-            tr("Speech: Whisper {s} · Translation: {t}", s=SPEECH[self.preset.speech].id, t=translator)
+            tr("Speech: {s} · Translation: {t}", s=tr(SPEECH[DEFAULT_SPEECH].label), t=translator)
         )
 
     def _save(self) -> None:
@@ -651,62 +587,17 @@ class SetupWizard(QDialog):
         cfg.setup_done = True
         cfg.provider = self.provider
         cfg.server_url = self.url.text().strip() or cfg.server_url
-        cfg.speech_model = self.preset.speech
+        cfg.speech_model = DEFAULT_SPEECH
         if self.provider == "builtin":
             if self.custom_model:
                 cfg.builtin_model = str(self.custom_model)
             elif self.chosen:
                 cfg.builtin_model = str(models_dir() / "llm" / (self.chosen.local or self.chosen.file))
             else:
-                cfg.builtin_model = self.preset.translator
+                cfg.builtin_model = DEFAULT_TRANSLATOR
         cfg.save()
 
     def reject(self) -> None:
         if self.installing:
             self.cancel.set()
         super().reject()
-
-
-# ---------------------------------------------------------------- Whisper model download (via faster-whisper)
-
-
-def _whisper_dir(name: str) -> Path:
-    return Path(os.environ.get("HF_HOME", str(models_dir() / "hf"))) / "hub" / f"models--Systran--faster-whisper-{name}"
-
-
-def _whisper_present(name: str) -> bool:
-    """In Subloc's model cache or the user's standard Hugging Face cache (other Whisper tools)."""
-    from ..asr import local_model
-
-    return local_model(name) is not None
-
-
-def _folder_size(path: Path) -> int:
-    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file()) if path.exists() else 0
-
-
-def _fetch_whisper(name: str, size_gb: float, on_progress, cancel: threading.Event) -> None:
-    """faster-whisper downloads through the Hugging Face cache; progress = folder size vs expected size."""
-    from faster_whisper.utils import download_model
-
-    error: list[BaseException] = []
-    done = threading.Event()
-
-    def run() -> None:
-        try:
-            download_model(name)
-        except BaseException as e:
-            error.append(e)
-        finally:
-            done.set()
-
-    threading.Thread(target=run, daemon=True).start()
-    folder = _whisper_dir(name)
-    total = size_gb * 1e9
-    while not done.wait(0.5):
-        if cancel.is_set():
-            raise Cancelled()  # the background download finishes or is resumed next time
-        have = _folder_size(folder)
-        on_progress(min(0.99, have / total), f"{have / 1e9:.1f} / {size_gb:.1f} GB")
-    if error:
-        raise error[0]

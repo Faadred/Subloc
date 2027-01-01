@@ -30,7 +30,7 @@ class Cancelled(Exception):
 class Options:
     target: str = "ar"
     source: str | None = None  # None = auto-detect
-    asr_model: str = "large-v3"
+    asr_model: str = "tinyasr"
     llm_model: str | None = None  # None = whatever is loaded in LM Studio
     llm_url: str = "http://localhost:1234"
     audio_track: int | None = None  # None = original-language track (see default_audio_track)
@@ -38,13 +38,13 @@ class Options:
     parallel: int = PARALLEL  # translation requests sent to LM Studio at once (1–4)
     retranscribe: bool = False
     retranslate: bool = False
-    auto_glossary: bool = True  # find names first; keep spellings consistent (folder glossary file)
+    auto_glossary: bool = False  # find names first; keep spellings consistent (folder glossary file)
     transcribe_only: bool = False  # batch phase 1: stop after the source subtitles
     keep_asr_loaded: bool = False  # batch phase 1: don't unload Whisper between files
     style: SubStyle | None = None  # set = also write a styled Video.<lang>.ass
     engine: Any = None  # BuiltinEngine when Subloc runs its own translator (else llm_url is used)
     prefer_builtin_subs: bool = False  # batch: per file, translate its own subtitles when it has them
-    voices: bool = True  # who speaks each line + man/woman voice, when those models are installed (subloc.voices)
+    voices: bool = False  # who speaks each line + man/woman voice, when those models are installed (subloc.voices)
     # With voices: first read whole scenes to decide who each line is to (subloc.addressee). Off by default: on the
     # scored film it chose listeners for more lines but fewer right forms (16/34 vs 20/34); synthetic scenes: equal.
     scene_pass: bool = False
@@ -132,7 +132,7 @@ def run(
     # (v2: timing stays in sync on damaged files; v3: quiet speech the first pass skipped is listened to again).
     asr_key = {"model": opt.asr_model, "language": opt.source, "audio": audio_track, "v": 3, "file": file_id}
     if opt.retranscribe or not proj.asr_cues or proj.meta.get("source") != asr_key:
-        if opt.engine is not None:  # free the graphics card for Whisper
+        if opt.engine is not None and opt.asr_model != "tinyasr":  # free the graphics card for Whisper
             opt.engine.stop()
         if not info.has_audio:
             raise SublocError("This video has no sound track to listen to.")
@@ -151,7 +151,11 @@ def run(
                 f"Subtitles will be missing in those parts (timing of the rest is correct)."
             )
         check()
-        rep.log(f"Transcribing with Whisper {opt.asr_model}…")
+        rep.log(
+            "Transcribing with TinyASR…"
+            if opt.asr_model == "tinyasr"
+            else f"Transcribing with Whisper {opt.asr_model}…"
+        )
         rep.stage("transcribe", 0, "Loading speech model…")
         t0 = time.time()
         last = [0.0]

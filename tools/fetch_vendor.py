@@ -7,6 +7,7 @@ Puts them in vendor/, which the app and the installer use. Needs 7-Zip for the l
 """
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -106,13 +107,65 @@ def fetch(name: str) -> None:
     print(f"{name}: ready in {dest.relative_to(ROOT)}")
 
 
+def _vcvars64() -> Path | None:
+    for base in (
+        Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Microsoft Visual Studio",
+        Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio",
+    ):
+        if base.is_dir():
+            found = sorted(base.rglob("vcvars64.bat"), reverse=True)
+            if found:
+                return found[0]
+    return None
+
+
+def fetch_tinyasr() -> None:
+    """Clone dkaraush/tinyasr at the pinned commit and build vendor/tinyasr/tinyasr.dll with Rust + MSVC."""
+    from subloc.tinyasr import ENGINE_REPO, ENGINE_REV
+
+    dest = VENDOR / "tinyasr"
+    dll_path = dest / "tinyasr.dll"
+    if dll_path.exists() and (dest / "LICENSE").exists():
+        print(f"tinyasr: already built in {dest.relative_to(ROOT)}")
+        return
+    rustc = shutil.which("rustc")
+    git = shutil.which("git")
+    vcvars = _vcvars64()
+    if not rustc or not git or vcvars is None:
+        missing = [n for n, ok in (("git", git), ("rustc", rustc), ("Visual Studio Build Tools", vcvars)) if not ok]
+        sys.exit(f"tinyasr build requires: {', '.join(missing)}.")
+    with tempfile.TemporaryDirectory(prefix="subloc-tinyasr-") as tmp:
+        src = Path(tmp) / "src"
+        print(f"tinyasr: cloning {ENGINE_REPO}@{ENGINE_REV[:10]}…")
+        subprocess.run([git, "clone", "--no-checkout", f"https://github.com/{ENGINE_REPO}.git", str(src)], check=True)
+        subprocess.run([git, "-C", str(src), "checkout", "--quiet", ENGINE_REV], check=True)
+        dest.mkdir(parents=True, exist_ok=True)
+        bat = Path(tmp) / "build.bat"
+        bat.write_text(
+            f'@echo off\r\ncall "{vcvars}" >nul\r\nif errorlevel 1 exit /b 1\r\n'
+            f'"{rustc}" --edition 2024 --crate-name tinyasr --crate-type cdylib '
+            f"-C opt-level=3 -C lto=thin -C codegen-units=1 -C panic=abort "
+            f'--cfg "feature=\\"std\\"" --cfg "feature=\\"c-api\\"" '
+            f'"{src / "src" / "lib.rs"}" -o "{dll_path}"\r\n',
+            encoding="utf-8",
+        )
+        print("tinyasr: compiling tinyasr.dll…")
+        subprocess.run(["cmd.exe", "/c", str(bat)], check=True)
+        shutil.copy2(src / "LICENSE", dest / "LICENSE")
+    print(f"tinyasr: ready in {dest.relative_to(ROOT)}")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--only", choices=["llama", "mpv", "ffmpeg", "nemo-speech"], help="fetch just one of them")
+    p.add_argument(
+        "--only", choices=["llama", "mpv", "ffmpeg", "nemo-speech", "tinyasr"], help="fetch just one of them"
+    )
     a = p.parse_args()
     for name in PINNED:
         if a.only is None or name.startswith(a.only):
             fetch(name)
+    if a.only in (None, "tinyasr"):
+        fetch_tinyasr()
 
 
 if __name__ == "__main__":

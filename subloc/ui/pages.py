@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -64,7 +64,12 @@ def ui_lang() -> str:
 
 SOURCE_LANGS = ["ko", "ja", "en", "ru", "tr", "zh", "es", "fr", "de", "it", "pt", "hi", "th", "vi", "id", "tl", "ar"]
 TARGET_LANGS = [(c, LANGS[c]) for c in SOURCE_LANGS]  # subtitles in any language that can be spoken
-SPEECH = [("large-v3", "Best"), ("medium", "Balanced"), ("small", "Light")]
+SPEECH = [
+    ("tinyasr", "Fast (TinyASR)"),
+    ("large-v3", "Best (Whisper)"),
+    ("medium", "Balanced (Whisper)"),
+    ("small", "Light (Whisper)"),
+]
 
 
 def page() -> QWidget:
@@ -132,7 +137,7 @@ class HomePage(QWidget):
         self.model = combo([(None, "Use the model loaded in LM Studio")])
         spoken = RouteField("Spoken language", self.src)
         self.route = RouteBar(
-            [spoken, Arrow(), RouteField("Subtitles in", self.tgt), RouteField("Quality", self.speech),
+            [spoken, Arrow(), RouteField("Subtitles in", self.tgt), RouteField("Speech", self.speech),
              RouteField("Translator", self.model)], [3, 0, 3, 2, 5])  # fmt: skip
         col.addWidget(self.route)
 
@@ -438,7 +443,8 @@ class JobPage(QWidget):
     watch = Signal()  # watch while it works
     show_files = Signal()
     edit_style = Signal()
-    export = Signal(str)  # "ass" | "srt_as"
+    export = Signal(str)  # "ass" | "srt_as" | "burn"
+    redo = Signal(str)  # "retranslate" | "retranscribe:<model>" | "ready"
     seek = Signal(float)
     name_clicked = Signal(str)
 
@@ -528,6 +534,17 @@ class JobPage(QWidget):
         menu.addAction("Video with subtitles burned in…", lambda: self.export.emit("burn"))
         self.export_btn.setMenu(menu)
         self.export_btn.setProperty("menu", True)
+        self.redo_btn = QPushButton("Redo")
+        self.redo_btn.setIcon(icons.icon("refresh-cw", t.TEXT))
+        rmenu = QMenu(self.redo_btn)
+        rmenu.addAction("Re-translate only", lambda: self.redo.emit("retranslate"))
+        rmenu.addSeparator()
+        rmenu.addAction("Listen & translate again · Fast (TinyASR)", lambda: self.redo.emit("retranscribe:tinyasr"))
+        rmenu.addAction("Listen & translate again · Best (Whisper)", lambda: self.redo.emit("retranscribe:large-v3"))
+        rmenu.addSeparator()
+        rmenu.addAction("Choose tracks & start over", lambda: self.redo.emit("ready"))
+        self.redo_btn.setMenu(rmenu)
+        self.redo_btn.setProperty("menu", True)
         self.eta = label("", "muted")
         self.files_btn = QPushButton("Show files")
         self.files_btn.setIcon(icons.icon("folder-open"))
@@ -537,7 +554,7 @@ class JobPage(QWidget):
         self.stop_btn.setObjectName("ghost")
         self.stop_btn.setIcon(icons.icon("square"))
         self.stop_btn.clicked.connect(self.stop.emit)
-        for w in (self.start_btn, self.play_btn, self.watch_btn, self.style_btn, self.export_btn):
+        for w in (self.start_btn, self.play_btn, self.watch_btn, self.style_btn, self.export_btn, self.redo_btn):
             actions.addWidget(w)
         actions.addStretch()
         actions.addWidget(self.eta)
@@ -613,7 +630,7 @@ class JobPage(QWidget):
         self.stop_btn.setVisible(working)
         self.watch_btn.setVisible(working and player_available())
         self.external_btn.setVisible(done)
-        for w in (self.play_btn, self.style_btn, self.export_btn, self.files_btn):
+        for w in (self.play_btn, self.style_btn, self.export_btn, self.redo_btn, self.files_btn):
             w.setVisible(done)
         self.stages.setVisible(not done)
         self.view.editable = done
@@ -843,10 +860,21 @@ class SettingsPage(QWidget):
     def __init__(self):
         super().__init__()
         self.setObjectName("page")
-        outer = QVBoxLayout(self)
+        self._voices_ready = False
+        wrap = QVBoxLayout(self)
+        wrap.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; }")
+        body = QWidget()
+        body.setObjectName("page")
+        outer = QVBoxLayout(body)
         outer.setContentsMargins(28, 22, 28, 22)
         outer.setSpacing(16)
         outer.addWidget(label("Settings", "title"))
+        scroll.setWidget(body)
+        wrap.addWidget(scroll)
 
         card = QFrame()
         card.setObjectName("card")
@@ -854,19 +882,20 @@ class SettingsPage(QWidget):
         form.setContentsMargins(20, 18, 20, 18)
         form.setHorizontalSpacing(24)
         form.setVerticalSpacing(14)
-        r = 0
 
-        def row(title: str, hint: str, widget: QWidget) -> None:
-            nonlocal r
+        def add_row(grid: QGridLayout, title: str, hint: str, widget: QWidget) -> None:
+            r = grid.rowCount()
             box = QVBoxLayout()
             box.setSpacing(2)
             box.addWidget(label(title))
             h = label(hint, "faint")
             h.setWordWrap(True)
             box.addWidget(h)
-            form.addLayout(box, r, 0)
-            form.addWidget(widget, r, 1, Qt.AlignmentFlag.AlignVCenter)
-            r += 1
+            grid.addLayout(box, r, 0)
+            grid.addWidget(widget, r, 1, Qt.AlignmentFlag.AlignVCenter)
+
+        def row(title: str, hint: str, widget: QWidget) -> None:
+            add_row(form, title, hint, widget)
 
         self.lang = QComboBox()
         self.lang.setObjectName("boxed")
@@ -890,6 +919,15 @@ class SettingsPage(QWidget):
         tbw.setLayout(tb)
         row("Translator", "Choose the language, translator and models again, or find more models on Hugging Face "
             "for the built-in translator.", tbw)  # fmt: skip
+        self.speech = combo(SPEECH)
+        self.speech.setObjectName("boxed")
+        self.speech.currentIndexChanged.connect(lambda *_: self.changed.emit())
+        row(
+            "Speech recognition",
+            "Fast (TinyASR) runs on any PC (~35 MB per extra language). Whisper large-v3 (3.1 GB) is more accurate "
+            "on whispers and noisy audio; downloads automatically on first use.",
+            self.speech,
+        )
         self.engine_info = label("", "muted")
         self.engine_button = QPushButton("Check for a newer version")
         self.engine_button.setIcon(icons.icon("refresh-cw", t.TEXT))
@@ -908,38 +946,6 @@ class SettingsPage(QWidget):
         self.parallel.currentIndexChanged.connect(lambda *_: self.changed.emit())
         row("Translation speed", "Requests sent to LM Studio at the same time. More is faster only if your "
             "graphics card has free memory.", self.parallel)  # fmt: skip
-        self.glossary = QComboBox()
-        self.glossary.setObjectName("boxed")
-        self.glossary.addItem("On (recommended)", True)
-        self.glossary.addItem("Off", False)
-        self.glossary.currentIndexChanged.connect(lambda *_: self.changed.emit())
-        row("Keep names consistent", "Finds names first so each is spelled the same way in every line and "
-            "episode.", self.glossary)  # fmt: skip
-        self.voices = QComboBox()
-        self.voices.setObjectName("boxed")
-        self.voices.addItem("On", True)
-        self.voices.addItem("Off", False)
-        self.voices.currentIndexChanged.connect(lambda *_: self.changed.emit())
-        self.voices_get = QPushButton("")
-        self.voices_get.setIcon(icons.icon("download", t.TEXT))
-        self.voices_get.clicked.connect(self.get_voices.emit)
-        vb = QHBoxLayout()
-        vb.setContentsMargins(0, 0, 0, 0)
-        vb.addWidget(self.voices)
-        vb.addWidget(self.voices_get)
-        vbw = QWidget()
-        vbw.setLayout(vb)
-        row("Speakers and voices", "Marks who speaks each line and whether the voice is a man's or a woman's "
-            "(shown in the lines). Runs on this PC after listening.", vbw)  # fmt: skip
-        self.scene_pass = QComboBox()
-        self.scene_pass.setObjectName("boxed")
-        self.scene_pass.addItem("While translating (recommended)", False)
-        self.scene_pass.addItem("Read each scene first (slower, experimental)", True)
-        self.scene_pass.currentIndexChanged.connect(lambda *_: self.changed.emit())
-        row("Who is spoken to", "With speakers and voices: decides who each line is said to, for the right "
-            "\"you\" (man, woman, several). Reading each scene first finds a listener for more lines but is slower "
-            "and, in tests so far, not more accurate.",
-            self.scene_pass)  # fmt: skip
         style = QPushButton("Change…")
         style.setIcon(icons.icon("palette", t.TEXT))
         style.clicked.connect(self.edit_style.emit)
@@ -967,15 +973,119 @@ class SettingsPage(QWidget):
         form.setColumnStretch(1, 2)
         outer.addWidget(card)
 
+        extras_card = QFrame()
+        extras_card.setObjectName("card")
+        extras_lay = QVBoxLayout(extras_card)
+        extras_lay.setContentsMargins(20, 14, 20, 14)
+        extras_lay.setSpacing(12)
+        self.extras_btn = QPushButton("Extra features")
+        self.extras_btn.setObjectName("ghost")
+        self.extras_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.extras_btn.setStyleSheet(
+            f"QPushButton {{ text-align: {'right' if rtl() else 'left'}; font-weight: 600; font-size: 10.5pt;"
+            f" padding: 4px 0; border: none; background: transparent; color: {t.TEXT}; }}"
+            f"QPushButton:hover {{ color: {t.ACCENT}; }}"
+        )
+        self.extras_btn.setIcon(self._chevron_icon(False))
+        self.extras_btn.clicked.connect(self._toggle_extras)
+        ehead = QHBoxLayout()
+        ehead.addWidget(self.extras_btn)
+        ehint = label("Optional — off by default, downloaded only when you ask.", "faint")
+        ehint.setWordWrap(True)
+        ehead.addWidget(ehint, 1)
+        extras_lay.addLayout(ehead)
+
+        self.extras_body = QWidget()
+        extra_form = QGridLayout(self.extras_body)
+        extra_form.setContentsMargins(0, 6, 0, 4)
+        extra_form.setHorizontalSpacing(24)
+        extra_form.setVerticalSpacing(14)
+        self.glossary = QComboBox()
+        self.glossary.setObjectName("boxed")
+        self.glossary.addItem("Off", False)
+        self.glossary.addItem("On", True)
+        self.glossary.currentIndexChanged.connect(lambda *_: self.changed.emit())
+        add_row(
+            extra_form,
+            "Keep names consistent",
+            "Finds names first so each is spelled the same way in every line and episode.",
+            self.glossary,
+        )
+        self.voices = QComboBox()
+        self.voices.setObjectName("boxed")
+        self.voices.addItem("Off", False)
+        self.voices.addItem("On", True)
+        self.voices.currentIndexChanged.connect(lambda *_: self._update_scene_pass())
+        self.voices.currentIndexChanged.connect(lambda *_: self.changed.emit())
+        self.voices_get = QPushButton("")
+        self.voices_get.setIcon(icons.icon("download", t.TEXT))
+        self.voices_get.clicked.connect(self.get_voices.emit)
+        vb = QHBoxLayout()
+        vb.setContentsMargins(0, 0, 0, 0)
+        vb.addWidget(self.voices)
+        vb.addWidget(self.voices_get)
+        vbw = QWidget()
+        vbw.setLayout(vb)
+        add_row(
+            extra_form,
+            "Speakers and voices",
+            "Marks who speaks each line and whether the voice is a man's or a woman's "
+            "(shown in the lines). Runs on this PC after listening.",
+            vbw,
+        )
+        self.scene_pass = QComboBox()
+        self.scene_pass.setObjectName("boxed")
+        self.scene_pass.addItem("While translating", False)
+        self.scene_pass.addItem("Read each scene first (slower, experimental)", True)
+        self.scene_pass.currentIndexChanged.connect(lambda *_: self.changed.emit())
+        self.scene_pass_off = label("Off", "muted")
+        spb = QHBoxLayout()
+        spb.setContentsMargins(0, 0, 0, 0)
+        spb.addWidget(self.scene_pass_off)
+        spb.addWidget(self.scene_pass)
+        spw = QWidget()
+        spw.setLayout(spb)
+        add_row(
+            extra_form,
+            "Who is spoken to",
+            'With speakers and voices: decides who each line is said to, for the right "you" '
+            "(man, woman, several). Reading each scene first finds a listener for more lines "
+            "but is slower and, in tests so far, not more accurate.",
+            spw,
+        )
+        extra_form.setColumnStretch(0, 3)
+        extra_form.setColumnStretch(1, 2)
+        self.extras_body.setVisible(False)
+        extras_lay.addWidget(self.extras_body)
+        outer.addWidget(extras_card)
+        self._update_scene_pass()
+
         outer.addWidget(self._about())
         outer.addStretch()
 
+    @staticmethod
+    def _chevron_icon(expanded: bool) -> QIcon:
+        name = "chevron.svg" if expanded else ("chevron-left.svg" if rtl() else "chevron-right.svg")
+        return QIcon(str(t.FONTS_DIR.parent / name))
+
+    def _toggle_extras(self) -> None:
+        expanded = self.extras_body.isHidden()
+        self.extras_body.setVisible(expanded)
+        self.extras_btn.setIcon(self._chevron_icon(expanded))
+
+    def _update_scene_pass(self) -> None:
+        active = self._voices_ready and bool(self.voices.currentData())
+        self.scene_pass.setVisible(active)
+        self.scene_pass_off.setVisible(not active)
+
     def show_voices(self, state: str, detail: str = "") -> None:
         """state: ready (the On/Off choice) | missing (a Download button) | downloading (progress in the button)."""
+        self._voices_ready = state == "ready"
         self.voices.setVisible(state == "ready")
         self.voices_get.setVisible(state != "ready")
         self.voices_get.setEnabled(state == "missing")
         self.voices_get.setText(detail)
+        self._update_scene_pass()
 
     def show_engine(self, versions: str, text: str = "", busy: bool = False) -> None:
         """The engine's version, and the button's state while an engine update downloads."""

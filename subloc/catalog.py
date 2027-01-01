@@ -7,12 +7,13 @@ small models that run (slowly) on the processor rather than nothing.
 
 from dataclasses import dataclass
 
+from . import tinyasr
 from .hardware import Hardware
 
 
 @dataclass(frozen=True)
 class SpeechModel:
-    id: str  # faster-whisper name
+    id: str  # "tinyasr" or faster-whisper name
     label: str
     size_gb: float
     note: str
@@ -29,16 +30,32 @@ class TranslatorModel:
     min_vram_gb: float  # to run fully on an NVIDIA card; below that it runs on the processor/Vulkan
     note: str
     local: str = ""  # where it's saved under models/llm when not its file name (models from Hugging Face search)
+    rev: str = "main"
 
     @property
     def url(self) -> str:
-        return f"https://huggingface.co/{self.repo}/resolve/main/{self.file}"
+        return f"https://huggingface.co/{self.repo}/resolve/{self.rev}/{self.file}"
+
+
+DEFAULT_SPEECH = "tinyasr"
+DEFAULT_TRANSLATOR = "gemma-4-e4b"
 
 
 SPEECH = {
-    "large-v3": SpeechModel("large-v3", "Best", 3.09, "most accurate, needs an NVIDIA card to be quick"),
-    "medium": SpeechModel("medium", "Balanced", 1.53, "good accuracy, fine on the processor for short videos"),
-    "small": SpeechModel("small", "Light", 0.49, "runs on any PC; less accurate on fast or noisy speech"),
+    "tinyasr": SpeechModel(
+        "tinyasr",
+        "Fast (TinyASR)",
+        tinyasr.SETUP_DOWNLOAD_GB,
+        "fast on any PC, small downloads (~35 MB per extra language)",
+    ),
+    "large-v3": SpeechModel(
+        "large-v3",
+        "Whisper large-v3",
+        3.09,
+        "most accurate on whispers and noisy audio; needs NVIDIA to be quick",
+    ),
+    "medium": SpeechModel("medium", "Whisper medium", 1.53, "good accuracy, slower on the processor"),
+    "small": SpeechModel("small", "Whisper small", 0.49, "older light option"),
 }
 
 TRANSLATORS = {
@@ -54,13 +71,14 @@ TRANSLATORS = {
     ),
     "gemma-4-e4b": TranslatorModel(
         "gemma-4-e4b",
-        "Gemma 4 E4B",
-        "lmstudio-community/gemma-4-E4B-it-GGUF",
-        "gemma-4-E4B-it-Q4_K_M.gguf",
+        "Gemma4-E4B",
+        "HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive",
+        "Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf",
         5.34,
-        "0ffb122c8b6921f13cbc34186e052524d0b5803b17f4867b7197a561400b3770",
+        "d0027dd3a9128d9323e9f282c8bf010a8526c46477584535991dc1a869b56e96",
         6.5,
-        "very good; fast on 8 GB cards",
+        "fast, strong Arabic, runs on most PCs",
+        rev="45b6a334b4bcd1d7f37179df58b3b1d66a184e5d",
     ),
     "gemma-4-e2b": TranslatorModel(
         "gemma-4-e2b",
@@ -89,10 +107,10 @@ class Preset:
 
 
 PRESETS = {
-    "best": Preset("best", "Best", "large-v3", "gemma-4-26b", "a 1-hour episode in about 6–10 minutes"),
-    "balanced": Preset("balanced", "Balanced", "large-v3", "gemma-4-e4b", "a 1-hour episode in about 10–20 minutes"),
+    "best": Preset("best", "Best", "tinyasr", "gemma-4-26b", "a 1-hour episode in about 4–8 minutes"),
+    "balanced": Preset("balanced", "Balanced", "tinyasr", "gemma-4-e4b", "a 1-hour episode in about 6–12 minutes"),
     "light": Preset(
-        "light", "Light", "small", "gemma-4-e2b", "a 1-hour episode in about 1–3 hours on a laptop processor"
+        "light", "Light", "tinyasr", "gemma-4-e2b", "a 1-hour episode in about 1–3 hours on a laptop processor"
     ),
 }
 

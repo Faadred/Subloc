@@ -34,7 +34,7 @@ With the installed app the command is `subloc-cli.exe` in Subloc's folder (usual
 |---|---|
 | `--to ar` | subtitle language (two-letter code) |
 | `--from ko` / `--from mixed` | spoken language, or `mixed` when it changes during the video (default: detected) |
-| `--quality best\|balanced\|light` | speech recognition model |
+| `--quality fast\|best\|balanced\|light` | speech recognition model (`fast` = TinyASR default; others = Whisper) |
 | `--model ID` | translator model on your server (LM Studio…) |
 | `--style Boxed` / `--style none` | the look of the `.ass` file (presets: `subloc styles`) |
 | `--listen` | always listen, even when the file has subtitles inside |
@@ -72,7 +72,7 @@ Exit codes: `0` done · `1` failed (the message says why) · `2` wrong usage · 
 
 ## One job at a time
 
-Whisper and the translator need the graphics card. Subloc's window, the command line and agents share one
+Whisper (when selected) and the translator need the graphics card. Subloc's window, the command line and agents share one
 lock: if one is working, the others wait their turn (or exit with code 3 when given `--no-wait`).
 `subloc status` says who is busy.
 

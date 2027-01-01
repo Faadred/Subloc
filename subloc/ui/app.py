@@ -80,6 +80,20 @@ PROGRAM_FILES = [Path(os.environ.get("PROGRAMFILES", "C:/Program Files")),
 VLC_PATHS = [pf / "VideoLAN" / "VLC" / "vlc.exe" for pf in PROGRAM_FILES]
 
 
+def _short_model_name(name: str) -> str:
+    """Shorten verbose GGUF / LM Studio identifiers for display (API calls still use the full id)."""
+    short = name.split("/")[-1]
+    low = short.lower()
+    for needle, label in (
+        ("gemma-4-e4b", "Gemma4-E4B"),
+        ("gemma-4-26b", "Gemma4-26B"),
+        ("gemma-4-e2b", "Gemma4-E2B"),
+    ):
+        if needle in low:
+            return label
+    return short
+
+
 def reveal(path: Path) -> None:
     """Open the folder in Explorer with the file selected."""
     proc.popen(["explorer", "/select,", os.path.normpath(path)])
@@ -128,6 +142,8 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         self.bus = Bus()
         self.video: Path | None = None
         self.info: MediaInfo | None = None
+        self._force_retranscribe = False
+        self._restoring = False
         self.job: threading.Thread | None = None
         self.cancel = threading.Event()
         self.cues: list[Cue] = []
@@ -231,10 +247,12 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         self.home.open_recent.connect(self.open_recent)
         self.home.reveal_recent.connect(lambda v: reveal(Path(v)))
         self.home.remove_recent.connect(self.forget_recent)
-        for c in (self.home.src, self.home.tgt, self.home.speech, self.home.model):
+        for c in (self.home.src, self.home.tgt, self.home.model):
             c.currentIndexChanged.connect(self._save)
+        self.home.speech.currentIndexChanged.connect(lambda *_: self._speech_changed(from_home=True))
         j = self.jobp
-        j.start.connect(self.start_job)
+        j.start.connect(lambda: self.start_job())
+        j.redo.connect(self.redo_job)
         j.stop.connect(self.stop_job)
         j.play.connect(self.toggle_play)
         j.open_external.connect(self.open_external)
@@ -265,6 +283,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         q.remove_item.connect(self.remove_from_queue)
         s = self.settingsp
         s.changed.connect(self._save)
+        s.speech.currentIndexChanged.connect(lambda *_: self._speech_changed(from_home=False))
         s.edit_style.connect(self.edit_style)
         s.run_setup.connect(self.run_setup)
         s.language.connect(self.change_language)
@@ -312,20 +331,41 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
     # ---------------------------------------------------------------- settings
 
     def _restore(self) -> None:
-        s = self.settings
-        select_data(self.home.src, s.value("source"))
-        select_data(self.home.tgt, s.value("target", "ar"))
-        select_data(self.home.speech, s.value("speech", self.cfg.speech_model))
-        select_data(self.settingsp.parallel, s.value("parallel", 2))
-        select_data(self.settingsp.glossary, str(s.value("glossary", "true")).lower() != "false")
-        select_data(self.settingsp.intro, "off" if str(s.value("intro", "true")).lower() == "false" else "on")
-        select_data(self.settingsp.update_check, str(s.value("update_check", "manual")))
-        select_data(self.settingsp.voices, str(s.value("voices", "true")).lower() != "false")
-        select_data(self.settingsp.scene_pass, str(s.value("scene_pass", "false")).lower() == "true")
-        self._show_voices()
-        self._show_style_name()
+        self._restoring = True
+        try:
+            s = self.settings
+            select_data(self.home.src, s.value("source"))
+            select_data(self.home.tgt, s.value("target", "ar"))
+            select_data(self.home.speech, s.value("speech", self.cfg.speech_model))
+            select_data(self.settingsp.speech, s.value("speech", self.cfg.speech_model))
+            select_data(self.settingsp.parallel, s.value("parallel", 2))
+            select_data(self.settingsp.glossary, str(s.value("glossary", "false")).lower() == "true")
+            select_data(self.settingsp.intro, "off" if str(s.value("intro", "true")).lower() == "false" else "on")
+            select_data(self.settingsp.update_check, str(s.value("update_check", "manual")))
+            select_data(self.settingsp.voices, str(s.value("voices", "false")).lower() == "true")
+            select_data(self.settingsp.scene_pass, str(s.value("scene_pass", "false")).lower() == "true")
+            self._show_voices()
+            self._show_style_name()
+        finally:
+            self._restoring = False
+
+    def _speech_changed(self, from_home: bool) -> None:
+        if self._restoring:
+            return
+        src = self.home.speech if from_home else self.settingsp.speech
+        dst = self.settingsp.speech if from_home else self.home.speech
+        sid = src.currentData()
+        dst.blockSignals(True)
+        select_data(dst, sid)
+        dst.blockSignals(False)
+        if sid and self.cfg.speech_model != sid:
+            self.cfg.speech_model = sid
+            self.cfg.save()
+        self._save()
 
     def _save(self, *_) -> None:
+        if self._restoring:
+            return
         s = self.settings
         s.setValue("source", self.home.src.currentData())
         s.setValue("target", self.home.tgt.currentData())
@@ -379,7 +419,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
 
     def _builtin_label(self) -> str:
         model = self.cfg.builtin_model
-        return TRANSLATORS[model].label if model in TRANSLATORS else Path(model).stem
+        return TRANSLATORS[model].label if model in TRANSLATORS else _short_model_name(Path(model).stem)
 
     def _show_translator_info(self) -> None:
         if self.cfg.provider == "builtin":
@@ -415,16 +455,19 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
             return
         models = st["models"]
         loaded = next((m for m in models if m.loaded), None)
+        loaded_name = _short_model_name(loaded.id) if loaded else None
         self.top.set_engine(
-            tr("Translator ready · {model}", model=loaded.id.split("/")[-1])
-            if loaded
+            tr("Translator ready · {model}", model=loaded_name)
+            if loaded_name
             else tr("LM Studio is on — load a model"),
             bool(loaded),
         )
-        items = [(m.id, ("● " if m.loaded else "") + m.id.split("/")[-1] + (f"  —  {m.hint}" if m.hint else ""))
-                 for m in models]  # fmt: skip
+        items = [
+            (m.id, ("● " if m.loaded else "") + _short_model_name(m.id) + (f"  —  {m.hint}" if m.hint else ""))
+            for m in models
+        ]
         if [self.home.model.itemData(i) for i in range(1, self.home.model.count())] != [m.id for m in models]:
-            self.home.set_models(items, loaded.id.split("/")[-1] if loaded else None, self.settings.value("model"))
+            self.home.set_models(items, loaded_name, self.settings.value("model"))
 
     # ---------------------------------------------------------------- opening files
 
@@ -449,6 +492,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
             QMessageBox.warning(self, tr("Can't open this file"), str(e))
             return
         self.video, self.info = video.resolve(), info
+        self._force_retranscribe = False
         self._remember(self.video, info.duration)
         j = self.jobp
         j.player.pause()
@@ -521,18 +565,38 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
 
     # ---------------------------------------------------------------- running a job
 
-    def start_job(self) -> None:
+    def start_job(self, retranscribe: bool = False, retranslate: bool = False, asr_model: str | None = None) -> None:
         if self.video is None or self.job is not None:
             return
         if not self._take_gpu(self.video.name):
             return
         self._save()
+        if self._force_retranscribe:
+            retranscribe = True
+            retranslate = True
+            self._force_retranscribe = False
         opt = self.options()
+        opt.retranscribe = retranscribe
+        opt.retranslate = retranslate
+        if asr_model:
+            opt.asr_model = asr_model
         j = self.jobp
-        if j.source.count() > 1 or j.source.currentData() is not None:
-            opt.subs_track = j.source.currentData()
-        if j.audio.count():
-            opt.audio_track = j.audio.currentData()
+        if retranslate and not retranscribe:
+            proj = self._load_project()
+            src = proj.meta.get("source", {}) if proj else {}
+            if "subs" in src:
+                opt.subs_track = src["subs"]
+            else:
+                opt.subs_track = None
+                if "audio" in src:
+                    opt.audio_track = src["audio"]
+        else:
+            if j.source.count() > 1 or j.source.currentData() is not None:
+                opt.subs_track = j.source.currentData()
+            if j.audio.count():
+                opt.audio_track = j.audio.currentData()
+        j.player.pause()
+        j.display.setCurrentWidget(j.preview)
         j.banner.hide()
         j.stages.reset(reading_subtitles=opt.subs_track is not None)
         j.set_state("working")
@@ -565,6 +629,28 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         self.job = threading.Thread(target=work, daemon=True)
         self.job.start()
         self._update_awake()
+
+    def redo_job(self, action: str) -> None:
+        if self.video is None or self.job is not None:
+            return
+        if action == "ready":
+            self.jobp.player.pause()
+            self.jobp.display.setCurrentWidget(self.jobp.preview)
+            self._force_retranscribe = True
+            self.jobp.set_state("ready")
+            return
+        if action == "retranslate":
+            prompt = tr(
+                "Translate this video again? Existing translated lines (including hand edits) will be replaced."
+            )
+        else:
+            prompt = tr("Listen to and translate this video again? Existing lines and translations will be replaced.")
+        if QMessageBox.question(self, tr("Redo subtitles?"), prompt) != QMessageBox.StandardButton.Yes:
+            return
+        if action == "retranslate":
+            self.start_job(retranslate=True)
+        elif action.startswith("retranscribe:"):
+            self.start_job(retranscribe=True, retranslate=True, asr_model=action.split(":", 1)[1])
 
     def stop_job(self) -> None:
         self.cancel.set()
@@ -927,6 +1013,8 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
             self.toast(err, "warning", secs=8)
         elif frac >= 1:
             self._show_voices()
+            select_data(self.settingsp.voices, True)
+            self._save()
             self.toast(tr("Speakers and voices are ready. New videos get them after listening."), "ok")
         else:
             self.settingsp.show_voices("downloading", f"{frac:.0%}")
@@ -1293,7 +1381,11 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
             self.change_language(self.cfg.ui_lang, force=True)
             return
         self._make_engine()
-        select_data(self.home.speech, self.cfg.speech_model)
+        for box in (self.home.speech, self.settingsp.speech):
+            box.blockSignals(True)
+            select_data(box, self.cfg.speech_model)
+            box.blockSignals(False)
+        self.settings.setValue("speech", self.cfg.speech_model)
         self.check_engine()
 
     def change_language(self, code: str, force: bool = False) -> None:

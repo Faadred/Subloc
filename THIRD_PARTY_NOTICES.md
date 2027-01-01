@@ -31,6 +31,7 @@ The installer is made with [Inno Setup](https://jrsoftware.org/isinfo.php) and t
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server` | MIT | built-in translator |
 | [mpv](https://mpv.io) (`libmpv`, build by shinchiro) | GPL-2.0-or-later | built-in player |
 | [NeMo-Speech.cpp](https://github.com/NVIDIA/NeMo-Speech.cpp) 0.2.0 (NVIDIA, Vulkan build) `nemo-speech` | Apache-2.0 (licence and notices in `vendor/nemo-speech/licenses`) | finding who speaks when |
+| [TinyASR](https://github.com/dkaraush/tinyasr) `tinyasr.dll` | Apache-2.0 (licence in `vendor/tinyasr/LICENSE`) | fast CPU speech recognition and language identification |
 | [FFmpeg](https://ffmpeg.org) 9.0.2, "essentials" build by [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) | GPL-3.0 (includes x264, libass; source: https://ffmpeg.org/download.html and the build's own source links) | reading video and audio, style preview, burn-in |
 
 ## Fonts
@@ -45,7 +46,8 @@ The installer is made with [Inno Setup](https://jrsoftware.org/isinfo.php) and t
 | Model | Licence |
 |---|---|
 | [Whisper](https://github.com/openai/whisper) (via Systran's faster-whisper conversions) | MIT |
-| [Gemma 4](https://ai.google.dev/gemma) (GGUF builds by lmstudio-community) | [Gemma Terms of Use](https://ai.google.dev/gemma/terms) |
+| [TinyASR models](https://huggingface.co/TelegramMessenger/TinyASR) (INT4 Zipformer, `tinylid`, `tinypar`, Silero VAD) | Apache-2.0 (Silero VAD: MIT) |
+| [Gemma 4](https://ai.google.dev/gemma) (GGUF builds by HauhauCS / lmstudio-community) | [Gemma Terms of Use](https://ai.google.dev/gemma/terms) |
 | [NVIDIA Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization) (GGUF q8_0) | [OpenMDW-1.1](https://huggingface.co/nvidia/Nemotron-3-Diarization) |
 | [3D-Speaker CAM++](https://github.com/modelscope/3D-Speaker) (VoxCeleb, ONNX from [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models)) | Apache-2.0 |
 | [voice-gender-classifier](https://huggingface.co/JaesungHuh/voice-gender-classifier) (ONNX q8 v2 by [Alice-Sabrina-Ivy](https://huggingface.co/Alice-Sabrina-Ivy/voice-gender-classifier-onnx-q8-v2)) | MIT |

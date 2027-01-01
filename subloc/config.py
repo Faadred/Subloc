@@ -20,10 +20,10 @@ def models_dir() -> Path:
 class Config:
     setup_done: bool = False
     ui_lang: str = "en"
-    provider: str = "server"  # "builtin" (Subloc runs llama-server) | "server" (LM Studio, Ollama, any address)
+    provider: str = "builtin"  # "builtin" (Subloc runs llama-server) | "server" (LM Studio, Ollama, any address)
     server_url: str = "http://localhost:1234"
-    builtin_model: str = ""  # translator catalog id (catalog.TRANSLATORS) or a path to a .gguf file
-    speech_model: str = "large-v3"
+    builtin_model: str = "gemma-4-e4b"  # translator catalog id (catalog.TRANSLATORS) or a path to a .gguf file
+    speech_model: str = "tinyasr"
     extra: dict = field(default_factory=dict)
 
     @classmethod

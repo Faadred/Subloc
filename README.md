@@ -13,15 +13,13 @@
 
 ### ماذا يفعل؟
 
-- **يستمع ويكتب:** يحوّل الكلام إلى نص بتوقيت دقيق باستخدام Whisper على بطاقة الرسوميات.
-- **يترجم بفهم للسياق:** يترجم المشهد كاملًا لا السطر وحده، ويوحّد كتابة الأسماء في كل الحلقات، ولا يمسّ التوقيت أبدًا.
-- **يعرف من يتكلم ولمن:** يميّز المتحدث في كل سطر وهل الصوت لرجل أم لامرأة، فيُترجم «you» بالصيغة الصحيحة:
-  «هل أنت مستعد؟» لرجل، و«هل أنتي مستعدة؟» لامرأة، و«هل أنتم مستعدون؟» لمجموعة. والمؤنث بياء ظاهرة (أنتي، لكي).
-- **لا يفوته الهمس:** يستمع مرة ثانية، بصوت مرفوع، إلى الكلام الهادئ الذي لم يُكتب في المرة الأولى.
+- **يستمع ويكتب بسرعة فائقة:** يعمل افتراضيًا بمحرك **TinyASR** على المعالج (أسرع بعشرات الأضعاف من الزمن الحقيقي ودون استهلاك ذاكرة بطاقة الرسوميات، نحو 35 ميغابايت لكل لغة إضافية). ويمكنك في أي وقت اختيار **Whisper** (`large-v3`، `medium`، `small`) من الشاشة الرئيسية أو الإعدادات.
+- **يترجم بفهم للسياق:** يترجم المشهد كاملًا لا السطر وحده باستخدام **Gemma4-E4B** المدمج افتراضيًا (يعمل مباشرة دون LM Studio أو Ollama)، ولا يمسّ التوقيت أبدًا.
+- **ميزات إضافية عند الطلب فقط:** من الإعدادات ← **ميزات إضافية** (معطّلة افتراضيًا ولا تُنزَّل إلا إذا طلبتها): توحيد كتابة الأسماء في كل الحلقات، وتمييز المتحدثين وأصواتهم (رجل/امرأة) وتحديد لمن يُوجَّه الكلام («أنت» لرجل، «أنتي» لامرأة، «أنتم» لمجموعة؛ المؤنث بياء ظاهرة).
+- **لا يفوته الهمس:** يستمع مرة ثانية، بصوت مرفوع، إلى الكلام الهادئ الذي لم يُكتب في المرة الأولى (مع TinyASR وWhisper).
 - **يستفيد من الترجمة الموجودة:** إن كان في الملف ترجمة (إنجليزية مثلًا) يترجمها مباشرة، فيكون أسرع وبتوقيت احترافي.
-- **يتعامل مع الملفات الحقيقية:** عدة مسارات صوتية، مقاطع بلغات مختلطة، ملفات تالفة، ومجلدات مواسم كاملة.
-- **تستطيع التصحيح:** انقر أي سطر لتعديله أو إعادة ترجمته أو لتقول لمن يُوجَّه (رجل، امرأة، عدة أشخاص)، وغيّر اسم
-  شخصية مرة واحدة فيتغيّر في كل مكان.
+- **يتعامل مع الملفات الحقيقية:** عدة مسارات صوتية، مقاطع بلغات مختلطة (عبر Whisper)، ملفات تالفة، ومجلدات مواسم كاملة.
+- **تستطيع التصحيح والإعادة:** انقر أي سطر لتعديله أو إعادة ترجمته أو لتقول لمن يُوجَّه، وغيّر اسم شخصية مرة واحدة فيتغيّر في كل مكان. كما يمكنك من زر **إعادة** في الفيديو المكتمل إعادة الترجمة فقط أو إعادة الاستماع بـ TinyASR أو Whisper.
 - **بالشكل الذي تريده:** أنماط للترجمة مع معاينة دقيقة، ومشغّل داخل البرنامج، وتصدير فيديو بترجمة مدمجة للهاتف والتلفاز.
 - **بواجهة عربية كاملة** من اليمين إلى اليسار، أو بالإنجليزية.
 - **يحدّث نفسه:** من الإعدادات ← البحث عن تحديثات، يُنزَّل الإصدار الجديد ويُتحقَّق منه ويُثبَّت، ثم يفتح البرنامج من جديد.
@@ -38,7 +36,7 @@
 
 ### الحالة
 
-الإصدار 0.2.2 لنظام ويندوز: نزّل المثبّت من صفحة [الإصدارات](https://github.com/Faadred/Subloc/releases) وشغّله،
+الإصدار 0.3.0 لنظام ويندوز: نزّل المثبّت من صفحة [الإصدارات](https://github.com/Faadred/Subloc/releases) وشغّله،
 وبعدها تصلك التحديثات من داخل البرنامج.
 طريقة التشغيل من الشيفرة والتفاصيل التقنية في القسم الإنجليزي أدناه.
 
@@ -58,25 +56,22 @@ Built first for **Arabic** viewers to watch their favorite shows, movies and ani
 they were made in — and designed so anyone can use it: subtitles can be made in any of 17 languages
 (Arabic, English, Spanish, French, German, Japanese, Korean, Chinese, Hindi, Thai and more).
 
-> **Status:** version 0.2.2 for Windows: get the installer from
+> **Status:** version 0.3.0 for Windows: get the installer from
 > [Releases](https://github.com/Faadred/Subloc/releases); after that, updates come from inside the app.
 
 ## What it does
 
-- **Listens and writes** — Whisper turns the speech into timed text, on your graphics card.
-- **Translates with context** — a local language model translates whole scenes, not single lines, keeps
-  names spelled the same in every episode, and never touches the timing.
-- **Knows who speaks, and to whom** — each line gets its speaker and whether the voice is a man's or a
-  woman's, and the translator decides who the line is said to. So "you" comes out right in Arabic:
-  «هل أنت مستعد؟» to a man, «هل أنتي مستعدة؟» to a woman, «هل أنتم مستعدون؟» to a group (feminine with a
-  visible ي). Names learn their gender too, for the next episodes.
-- **Doesn't miss whispers** — quiet speech the first pass skipped is listened to again, louder.
+- **Listens and writes, fast** — uses **TinyASR** by default on the processor (dozens of times faster than real time, zero GPU memory, ~35 MB per extra language; common languages installed in Setup). Switch to **Whisper** (`large-v3`, `medium`, `small`) anytime in Home or Settings for maximum accuracy on noisy audio, Tagalog, or mixed-language videos.
+- **Translates with context** — runs **Gemma4-E4B** built in by default (~5.3 GB, standalone — no LM Studio or Ollama needed), translating whole scenes without touching timing.
+- **Optional Extra features** — neatly tucked under Settings → **Extra features** (all off by default, voice models downloaded only when you ask): consistent character names across episodes, speaker and man/woman voice detection, and listener choice so "you" comes out right in Arabic («هل أنت مستعد؟» to a man, «هل أنتي مستعدة؟» to a woman, «هل أنتم مستعدون؟» to a group — feminine with a visible ي).
+- **Doesn't miss whispers** — quiet speech the first pass skipped is listened to again, louder (with both TinyASR and Whisper).
 - **Uses existing subtitles** — if the file already has subtitles (say, English), it translates those
   instead: faster, with professional timing.
-- **Handles real-world files** — several audio tracks, mixed-language videos, damaged downloads (timing
+- **Handles real-world files** — several audio tracks, mixed-language videos (with Whisper), damaged downloads (timing
   stays right, you get a warning), whole season folders.
-- **Lets you fix things** — click any line to edit it, translate it again, or say who it's spoken to (a
-  man, a woman, several people); rename a character once and every line follows.
+- **Lets you fix and redo things** — click any line to edit it, translate it again, or say who it's spoken to (a
+  man, a woman, several people); rename a character once and every line follows. Finished videos also have a
+  **Redo** menu to re-translate only, re-listen with TinyASR or Whisper, or pick tracks and start over.
 - **Looks the way you want** — subtitle styles with an exact preview; play inside the app, or burn the
   subtitles into a new video for phones and TVs.
 - **Speaks your language** — English and Arabic interface (full right-to-left layout).
@@ -97,34 +92,35 @@ they were made in — and designed so anyone can use it: subtitles can be made i
 ## How it works
 
 ```
-video ─► ffmpeg ─► Whisper (speech → timed lines, quiet parts heard twice) ─┐
-     └─► built-in subtitles (if any) ───────────────────────────────────────┤
-                                                                            ▼
-          speakers + man/woman voice per line (NVIDIA Nemotron, local)
-                                                                            ▼
-          name list (one spelling per name, people's genders, per series folder)
-                                                   ▼
-          local LLM translates numbered lines in batches, with context and who is
-          spoken to (timestamps never leave the app; each answer is checked line by line)
-                                                   ▼
+video ─► ffmpeg ─► TinyASR (default, CPU) or Whisper (quiet parts heard twice) ─┐
+     └─► built-in subtitles (if any) ───────────────────────────────────────────┤
+                                                                                ▼
+          optional Extra features (off by default):
+          speakers + man/woman voice (NVIDIA Nemotron, local) · name list per folder
+                                                                                ▼
+          local LLM (Gemma4-E4B built in by default) translates numbered lines in
+          batches with context (timestamps never leave the app; checked line by line)
+                                                                                ▼
           Video.ar.srt  +  styled Video.ar.ass  +  optional burned-in MP4
 ```
 
 The translator is either **built in** (Subloc runs [llama.cpp](https://github.com/ggml-org/llama.cpp)
-with a model chosen for your PC, or any GGUF model you find with Settings → Find more models) or **your own
+with **Gemma4-E4B** by default, or any GGUF model you find with Settings → Find more models) or **your own
 server** — LM Studio, Ollama or any OpenAI-compatible address.
 
-### Recommended setups
+### Default setup
 
-| Setup | For | Speech | Translator | Download |
-|---|---|---|---|---|
-| Best | NVIDIA, 20 GB+ | Whisper large-v3 | Gemma 4 26B | ~20 GB |
-| Balanced | NVIDIA, 6–12 GB | Whisper large-v3 | Gemma 4 E4B | ~8 GB |
-| Light | any PC | Whisper small | Gemma 4 E2B | ~4 GB |
+Setup is 4 simple steps (Language → Translator → Install → Done) and installs just what most PCs need:
 
-Speakers and voices add about 0.15 GB of models (Settings → Speakers and voices). On a strong GPU an
-87-minute film takes about 9 minutes. The Light setup runs on the processor: it works,
-but a 1-hour episode can take 1–3 hours on a laptop.
+| Part | Default | Download |
+|---|---|---|
+| Speech | **TinyASR** (common languages; extra languages ~35 MB on demand) | ~0.24 GB |
+| Translator | **Gemma4-E4B** (built in, standalone, fast on most PCs) | ~5.3 GB |
+
+Total initial download is **~5.6 GB** (plus CUDA libraries on NVIDIA PCs if not already installed).
+Want maximum accuracy on heavy whispers/noise or mixed-language videos? Switch **Speech** to **Whisper**
+(`large-v3`, `medium`, or `small`) in Home or Settings — it downloads on first use. Want speakers/voices
+or consistent series names? Turn them on under Settings → **Extra features** (speakers/voices adds ~0.15 GB).
 
 ## Install (Windows 10/11, 64-bit)
 

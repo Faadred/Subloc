@@ -42,7 +42,7 @@ def version() -> str:
             return "unknown"
 
 
-SPEECH_QUALITY = {"best": "large-v3", "balanced": "medium", "light": "small"}
+SPEECH_QUALITY = {"fast": "tinyasr", "best": "large-v3", "balanced": "medium", "light": "small"}
 
 
 # ---------------------------------------------------------------- settings
@@ -52,14 +52,14 @@ SPEECH_QUALITY = {"best": "large-v3", "balanced": "medium", "light": "small"}
 class Settings:
     target: str = "ar"
     source: str | None = None  # None = detect; "mixed" = changes during the video
-    asr_model: str = "large-v3"
+    asr_model: str = "tinyasr"
     llm_model: str | None = None  # translator on a server: model id (None = the one loaded there)
     parallel: int = 2
-    glossary: bool = True
-    voices: bool = True  # speakers and voices (Settings → Speakers and voices)
+    glossary: bool = False
+    voices: bool = False  # speakers and voices (Settings → Speakers and voices)
     scene_pass: bool = False  # read each scene first to find who is spoken to (Settings → Who is spoken to)
     style: SubStyle | None = None  # None = the default look (plain .srt)
-    provider: str = "server"  # "builtin" (Subloc runs llama-server) | "server" (LM Studio, Ollama…)
+    provider: str = "builtin"  # "builtin" (Subloc runs llama-server) | "server" (LM Studio, Ollama…)
     server_url: str = "http://localhost:1234"
     builtin_model: Path | None = None
 
@@ -83,8 +83,8 @@ def settings() -> Settings:
         st.asr_model = val("speech") or st.asr_model
         st.llm_model = val("model")
         st.parallel = max(1, min(4, int(val("parallel") or 2)))
-        st.glossary = (val("glossary") or "true").lower() != "false"
-        st.voices = (val("voices") or "true").lower() != "false"
+        st.glossary = (val("glossary") or "false").lower() == "true"
+        st.voices = (val("voices") or "false").lower() == "true"
         st.scene_pass = (val("scene_pass") or "false").lower() == "true"
         raw = val("style")
         style = SubStyle.from_dict(json.loads(raw)) if raw else DEFAULT

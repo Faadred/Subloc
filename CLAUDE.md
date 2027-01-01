@@ -36,7 +36,7 @@ All four checks must pass before committing.
 
 ## Layout
 
-- Engine: `media` (ffprobe, sync-safe audio decode, fingerprint) · `asr` (Whisper, language vote, mixed mode) ·
+- Engine: `media` (ffprobe, sync-safe audio decode, fingerprint) · `tinyasr` (default fast CPU ASR via bundled `vendor/tinyasr/tinyasr.dll`, pinned HF packs, multi-window `tinylid`, quiet-speech rescue) · `asr` (delegates `"tinyasr"` to `tinyasr`, else Whisper, language vote, mixed mode) ·
   `segment` · `subparse` · `glossary` (name list per folder, people's genders) · `voices` (speaker + man/woman
   voice per line, fingerprints, scenes) · `addressee` (optional scene-first listener pass) · `translate` (batches, enforced JSON with exact
   count + id enum, `src` anchoring, retries, parallel) · `llm` (OpenAI-compatible client) · `engine`
@@ -69,6 +69,23 @@ All four checks must pass before committing.
 - Arabic output: MSA, standard Arabic letters only, numbers/model codes as spoken digits (Eight-Six → 86);
   feminine "you" with a visible ي, not a kasra (أنتي، لكي، يمكنكي، كنتي: the user's choice, `langs.visible_feminine`).
 - Defaults the user chose: 2 parallel translation requests (1–4 selectable); the user picks models.
+
+## Status (2027-01-01)
+
+**v0.3.0 ready on `dev`** (not yet merged/released):
+- Default speech recognition switched to **TinyASR** (`subloc/tinyasr.py` + `vendor/tinyasr/tinyasr.dll`, Apache-2.0,
+  built by `tools/fetch_vendor.py`, bundled in installer): fast CPU inference (96-min film in ~70s, 0 VRAM),
+  multi-window `tinylid` language detection, common packs pre-installed in Setup (~0.24 GB), extra languages
+  fetched on demand (~35 MB), and quiet-speech rescue pass (92.4% coverage vs 89.3% before, +0.1% extra on the
+  scored film). Whisper (`large-v3`, `medium`, `small`) stays selectable in Home, Settings, and `--quality`.
+- Default built-in translator switched to **Gemma4-E4B** (`HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive`
+  Q4_K_M, pinned rev, shortened display name `Gemma4-E4B`).
+- Simplified 4-step Setup (Welcome → Translator → Install → Done); removed the 3-card "Your PC" screen.
+- Settings → **Extra features** collapsible section (collapsed and all **Off** by default: Keep names consistent,
+  Speakers and voices, Who is spoken to; voice models download only when asked).
+- Fixed `_restore()` signal-reentrancy bug that overwrote `parallel`, `glossary`, and `voices` on startup.
+- Added **Redo** menu on finished videos (`Re-translate only`, `Listen & translate again` with TinyASR/Whisper,
+  `Choose tracks & start over`).
 
 ## Status (2026-11-02)
 

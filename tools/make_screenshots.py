@@ -113,7 +113,7 @@ def main() -> None:
     A.Config.load = classmethod(lambda cls: Config(setup_done=True))  # don't touch the developer's settings
     # Show the translator as ready (the real check would depend on whatever runs on this PC).
     A.MainWindow.check_engine = lambda self: self.top.set_engine(  # type: ignore[method-assign]
-        A.tr("Translator ready · {model}", model="Gemma 4 26B"), True
+        A.tr("Translator ready · {model}", model="Gemma4-E4B"), True
     )
     app = QApplication([])
     app.setStyle("Fusion")

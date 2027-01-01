@@ -140,7 +140,7 @@ def test_speakers_are_linked_through_the_overlap(monkeypatch):
 def test_voices_step_is_skipped_without_its_models(monkeypatch, tmp_path):
     monkeypatch.setattr(voices, "ready", lambda: False)
     proj = Project(video="v.mp4", cues=[cue(1, 0, 2)])
-    pipeline._voices(tmp_path / "v.mp4", pipeline.Options(), proj, lambda: None, pipeline.Reporter(),
+    pipeline._voices(tmp_path / "v.mp4", pipeline.Options(voices=True), proj, lambda: None, pipeline.Reporter(),
                      threading.Event(), audio=np.zeros(SR, np.float32))  # fmt: skip
     assert "voices" not in proj.meta and proj.cues[0].speaker is None
 
@@ -160,7 +160,7 @@ def test_voices_step_runs_once_per_set_of_lines_and_never_fails_the_job(monkeypa
     warnings = []
     rep = pipeline.Reporter()
     rep.warn = warnings.append  # type: ignore[method-assign]
-    run = lambda: pipeline._voices(tmp_path / "v.mp4", pipeline.Options(), proj, lambda: None, rep,  # noqa: E731
+    run = lambda: pipeline._voices(tmp_path / "v.mp4", pipeline.Options(voices=True), proj, lambda: None, rep,  # noqa: E731
                                    threading.Event(), audio=audio_with([(0, 2, 0.05)]))  # fmt: skip
     run()
     run()
@@ -289,7 +289,7 @@ def test_lines_listened_to_again_get_their_speakers_again(monkeypatch, tmp_path)
     proj = Project(video="v.mp4", cues=[cue(1, 0, 2)], meta=dict(meta))
     key = {"v": voices.VERSION, "source": meta["source"], "segment_v": 2}
     proj.meta["voices"] = {"key": key, "speakers": {"S1": {"gender": "male"}}}  # 'done', but the line is bare
-    pipeline._voices(tmp_path / "v.mp4", pipeline.Options(), proj, lambda: None, pipeline.Reporter(),
+    pipeline._voices(tmp_path / "v.mp4", pipeline.Options(voices=True), proj, lambda: None, pipeline.Reporter(),
                      threading.Event(), audio=audio_with([(0, 2, 0.05)]))  # fmt: skip
     assert proj.cues[0].speaker == "S1" and proj.cues[0].gender == "male"
 
@@ -304,6 +304,6 @@ def test_speakers_are_still_labelled_when_the_fingerprint_model_cannot_load(monk
 
     monkeypatch.setattr(voices, "Fingerprints", broken)
     proj = Project(video="v.mp4", cues=[cue(1, 0, 2)], meta={"source": {"model": "x"}, "segment_v": 2})
-    pipeline._voices(tmp_path / "v.mp4", pipeline.Options(), proj, lambda: None, pipeline.Reporter(),
+    pipeline._voices(tmp_path / "v.mp4", pipeline.Options(voices=True), proj, lambda: None, pipeline.Reporter(),
                      threading.Event(), audio=audio_with([(0, 2, 0.05)]))  # fmt: skip
     assert proj.cues[0].speaker == "S1" and proj.cues[0].gender == "male"
