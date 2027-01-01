@@ -101,7 +101,384 @@ def make_recent(folder: Path, main_video: Path) -> None:
     recent.save(items)
 
 
+def _make_poster(path: Path, title: str, kind: str, palette: tuple[str, str, str], motif: str) -> None:
+    """Render a clean synthetic 2:3 cinema poster PNG using QPainter (zero copyrighted imagery)."""
+    from PySide6.QtCore import QPointF, QRectF, Qt
+    from PySide6.QtGui import (
+        QColor,
+        QImage,
+        QLinearGradient,
+        QPainter,
+        QPainterPath,
+        QPen,
+        QRadialGradient,
+    )
+
+    w, h = 400, 600
+    img = QImage(w, h, QImage.Format.Format_ARGB32)
+    img.fill(QColor(palette[0]))
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+
+    # Atmospheric vertical gradient
+    bg = QLinearGradient(0, 0, w * 0.2, h)
+    bg.setColorAt(0.0, QColor(palette[1]))
+    bg.setColorAt(0.55, QColor(palette[0]))
+    bg.setColorAt(1.0, QColor("#0d1015"))
+    p.fillRect(0, 0, w, h, bg)
+
+    # Soft cinematic glow
+    glow_x = w * 0.52 if motif != "moon" else w * 0.72
+    glow_y = h * 0.30 if motif != "road" else h * 0.42
+    glow = QRadialGradient(QPointF(glow_x, glow_y), 250)
+    accent = QColor(palette[2])
+    accent.setAlpha(155)
+    glow.setColorAt(0.0, accent)
+    accent_zero = QColor(palette[2])
+    accent_zero.setAlpha(0)
+    glow.setColorAt(1.0, accent_zero)
+    p.fillRect(0, 0, w, h, glow)
+
+    # Minimal geometric cinema motif
+    p.setPen(Qt.PenStyle.NoPen)
+    if motif == "road":
+        hill = QPainterPath()
+        hill.moveTo(0, h * 0.62)
+        hill.quadTo(w * 0.35, h * 0.46, w, h * 0.58)
+        hill.lineTo(w, h)
+        hill.lineTo(0, h)
+        hill.closeSubpath()
+        p.setBrush(QColor(12, 16, 22, 210))
+        p.drawPath(hill)
+        road = QPainterPath()
+        road.moveTo(w * 0.48, h * 0.52)
+        road.lineTo(w * 0.52, h * 0.52)
+        road.lineTo(w * 0.86, h * 0.92)
+        road.lineTo(w * 0.14, h * 0.92)
+        road.closeSubpath()
+        p.setBrush(QColor(palette[2]))
+        p.setOpacity(0.28)
+        p.drawPath(road)
+        p.setOpacity(1.0)
+        p.setPen(QPen(QColor("#f5e6c8"), 2.0, Qt.PenStyle.DashLine))
+        p.setOpacity(0.45)
+        p.drawLine(QPointF(w * 0.5, h * 0.55), QPointF(w * 0.5, h * 0.84))
+        p.setOpacity(1.0)
+    elif motif == "lanterns":
+        for lx, ly, lr in ((0.24, 0.30, 26), (0.48, 0.22, 34), (0.74, 0.34, 24), (0.62, 0.46, 18)):
+            p.setBrush(QColor(palette[2]))
+            p.setOpacity(0.26)
+            p.drawEllipse(QPointF(w * lx, h * ly), lr * 2.1, lr * 2.1)
+            p.setOpacity(0.85)
+            p.setBrush(QColor("#f7d59c"))
+            p.drawRoundedRect(QRectF(w * lx - lr * 0.65, h * ly - lr * 0.9, lr * 1.3, lr * 1.75), lr * 0.5, lr * 0.5)
+        p.setOpacity(1.0)
+    elif motif == "bokeh":
+        for lx, ly, lr, op in (
+            (0.28, 0.26, 44, 0.20),
+            (0.68, 0.22, 58, 0.16),
+            (0.50, 0.40, 36, 0.30),
+            (0.24, 0.48, 22, 0.28),
+            (0.76, 0.46, 28, 0.24),
+        ):
+            p.setBrush(QColor(palette[2]))
+            p.setOpacity(op)
+            p.drawEllipse(QPointF(w * lx, h * ly), lr, lr)
+            p.setBrush(QColor("#ffe6c4"))
+            p.setOpacity(op * 1.6)
+            p.drawEllipse(QPointF(w * lx, h * ly), lr * 0.36, lr * 0.36)
+        p.setOpacity(1.0)
+    elif motif == "train":
+        p.setBrush(QColor(10, 14, 20, 200))
+        p.drawRect(0, int(h * 0.54), w, int(h * 0.46))
+        p.setBrush(QColor(palette[2]))
+        p.setOpacity(0.55)
+        for i in range(5):
+            p.drawRoundedRect(QRectF(36 + i * 68, h * 0.46, 46, 26), 4, 4)
+        p.setOpacity(0.22)
+        p.drawRect(0, int(h * 0.56), w, 6)
+        p.setOpacity(1.0)
+    elif motif == "moon":
+        p.setBrush(QColor("#f2ead8"))
+        p.setOpacity(0.88)
+        p.drawEllipse(QPointF(w * 0.70, h * 0.24), 48, 48)
+        p.setOpacity(0.22)
+        p.setBrush(QColor(palette[2]))
+        p.drawEllipse(QPointF(w * 0.70, h * 0.24), 86, 86)
+        p.setOpacity(1.0)
+        wave = QPainterPath()
+        wave.moveTo(0, h * 0.58)
+        wave.cubicTo(w * 0.28, h * 0.52, w * 0.62, h * 0.64, w, h * 0.56)
+        wave.lineTo(w, h)
+        wave.lineTo(0, h)
+        wave.closeSubpath()
+        p.setBrush(QColor(8, 12, 18, 225))
+        p.drawPath(wave)
+    elif motif == "arch":
+        p.setBrush(QColor(0, 0, 0, 90))
+        p.drawRoundedRect(QRectF(w * 0.20, h * 0.17, w * 0.60, h * 0.50), w * 0.30, w * 0.30)
+        p.setPen(QPen(QColor(palette[2]), 2.0))
+        p.setOpacity(0.55)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(w * 0.23, h * 0.20, w * 0.54, h * 0.44), w * 0.27, w * 0.27)
+        p.setOpacity(1.0)
+    else:  # cedar / geometric
+        p.setBrush(QColor(palette[2]))
+        p.setOpacity(0.24)
+        p.drawEllipse(QPointF(w * 0.5, h * 0.34), 115, 115)
+        p.setOpacity(0.75)
+        p.setBrush(QColor(12, 16, 20, 215))
+        for k, (cx, cy, rw, rh) in enumerate(((0.50, 0.28, 120, 180), (0.34, 0.36, 90, 150), (0.68, 0.38, 86, 145))):
+            tri = QPainterPath()
+            tri.moveTo(w * cx, h * cy)
+            tri.lineTo(w * cx - rw * 0.5, h * cy + rh)
+            tri.lineTo(w * cx + rw * 0.5, h * cy + rh)
+            tri.closeSubpath()
+            p.setOpacity(0.72 - k * 0.12)
+            p.drawPath(tri)
+        p.setOpacity(1.0)
+
+    # Bottom scrim for crisp typography
+    scrim = QLinearGradient(0, h * 0.48, 0, h)
+    scrim.setColorAt(0.0, QColor(8, 10, 14, 0))
+    scrim.setColorAt(0.60, QColor(8, 10, 14, 175))
+    scrim.setColorAt(1.0, QColor(8, 10, 14, 240))
+    p.fillRect(0, 0, w, h, scrim)
+
+    # Subtle inner border frame (leave text rendering exclusively to the UI card delegate)
+    p.setPen(QPen(QColor(255, 255, 255, 24), 1.5))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawRect(QRectF(14, 14, w - 28, h - 28))
+
+    p.end()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img.save(str(path), "PNG")
+
+
+def make_library(folder: Path):
+    """Build a synthetic Library mixing generated posters, title-only cards, multi-season shows, and movies."""
+    from subloc import library
+
+    series_root = folder / "Series"
+    movies_root = folder / "Movies"
+    series_root.mkdir(parents=True, exist_ok=True)
+    movies_root.mkdir(parents=True, exist_ok=True)
+    videos: list[library.Video] = []
+    folders: list[str] = [str(series_root), str(movies_root)]
+
+    def touch_video(path: Path, **kw) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"")
+        folders.append(str(path.parent))
+        videos.append(library.Video(path=str(path), size=1_400_000_000, mtime=1_700_000_000.0, **kw))
+
+    # Fictional series (mix of posters and clean title-only fallback cards)
+    _make_poster(
+        series_root / "The Long Road" / "poster.png",
+        "The Long Road",
+        "Series",
+        ("#1d2834", "#3b5266", "#d9a25f"),
+        "road",
+    )
+    for ep in range(1, 5):
+        touch_video(
+            series_root / "The Long Road" / "Season 1" / f"The Long Road - S01E0{ep}.mkv",
+            duration=2700,
+            subs=["ar"],
+            inner=["en"],
+            inner_text=True,
+            lines=620,
+            translated=620,
+            target="ar",
+        )
+    for ep, (subs, tr_n) in enumerate(((["ar"], 600), (["ar"], 600), ([], 260), ([], 0)), 1):
+        touch_video(
+            series_root / "The Long Road" / "Season 2" / f"The Long Road - S02E0{ep}.mkv",
+            duration=2820,
+            subs=subs,
+            inner=["en"],
+            inner_text=True,
+            lines=600,
+            translated=tr_n,
+            target="ar",
+        )
+
+    _make_poster(
+        series_root / "Night Market" / "poster.png",
+        "Night Market",
+        "Series",
+        ("#231926", "#4f2c3f", "#f0a962"),
+        "lanterns",
+    )
+    for ep in range(1, 4):
+        touch_video(
+            series_root / "Night Market" / "Season 1" / f"Night Market - S01E0{ep}.mkv",
+            duration=2400,
+            subs=["ar"],
+            inner=["ko"],
+            inner_text=True,
+            lines=510,
+            translated=510,
+            target="ar",
+        )
+    for ep in range(1, 4):
+        touch_video(
+            series_root / "Night Market" / "Season 2" / f"Night Market - S02E0{ep}.mkv",
+            duration=2450,
+            subs=[],
+            inner=["ko"],
+            inner_text=True,
+        )
+
+    for ep, (subs, tr_n) in enumerate(((["ar"], 480), ([], 210), ([], 0), ([], 0)), 1):
+        touch_video(
+            series_root / "Harbor Lights" / "Season 1" / f"Harbor Lights - S01E0{ep}.mkv",
+            duration=2500,
+            subs=subs,
+            inner=["en"],
+            inner_text=True,
+            lines=480,
+            translated=tr_n,
+            target="ar",
+        )
+
+    _make_poster(
+        series_root / "Quiet Harbor" / "poster.png",
+        "Quiet Harbor",
+        "Series",
+        ("#16232b", "#284452", "#7eb7be"),
+        "moon",
+    )
+    for s in (1, 2, 3):
+        for ep in range(1, 4):
+            touch_video(
+                series_root / "Quiet Harbor" / f"Season {s}" / f"Quiet Harbor - S0{s}E0{ep}.mkv",
+                duration=2600,
+                subs=["ar"],
+                inner=["en"],
+                inner_text=True,
+                lines=540,
+                translated=540,
+                target="ar",
+            )
+
+    _make_poster(
+        series_root / "Red Courtyard" / "poster.png",
+        "Red Courtyard",
+        "Series",
+        ("#2b1819", "#5c2628", "#e0876a"),
+        "arch",
+    )
+    for s, eps in ((1, 3), (2, 2)):
+        for ep in range(1, eps + 1):
+            done = s == 1 and ep == 1
+            touch_video(
+                series_root / "Red Courtyard" / f"Season {s}" / f"Red Courtyard - S0{s}E0{ep}.mkv",
+                duration=3100,
+                subs=["ar"] if done else [],
+                inner=["en"],
+                inner_text=True,
+                lines=700 if done else 0,
+                translated=700 if done else 0,
+                target="ar" if done else None,
+            )
+
+    for ep in range(1, 4):
+        touch_video(
+            series_root / "Glass Horizon" / "Season 1" / f"Glass Horizon - S01E0{ep}.mkv",
+            duration=2300,
+            subs=[],
+            inner=[],
+            inner_text=False,
+        )
+
+    # Fictional movies (mix of posters and clean title-only fallback cards)
+    _make_poster(
+        movies_root / "Winter Train" / "poster.png",
+        "Winter Train",
+        "Movie",
+        ("#1a222d", "#324256", "#e6c387"),
+        "train",
+    )
+    touch_video(
+        movies_root / "Winter Train" / "Winter Train.mkv",
+        duration=6420,
+        subs=["ar"],
+        inner=["en"],
+        inner_text=True,
+        lines=1120,
+        translated=1120,
+        target="ar",
+    )
+
+    _make_poster(
+        movies_root / "Paper Lanterns" / "poster.png",
+        "Paper Lanterns",
+        "Movie",
+        ("#291e24", "#54323c", "#f3b37a"),
+        "bokeh",
+    )
+    touch_video(
+        movies_root / "Paper Lanterns" / "Paper Lanterns.mkv",
+        duration=5880,
+        subs=["en"],
+        inner=["ja"],
+        inner_text=True,
+    )
+
+    _make_poster(
+        movies_root / "Echoes of Cedar" / "poster.png",
+        "Echoes of Cedar",
+        "Movie",
+        ("#192622", "#2e4a41", "#98c3a2"),
+        "cedar",
+    )
+    touch_video(
+        movies_root / "Echoes of Cedar" / "Echoes of Cedar.mkv",
+        duration=6150,
+        subs=[],
+        inner=["en"],
+        inner_text=True,
+        lines=980,
+        translated=440,
+        target="ar",
+    )
+
+    touch_video(
+        movies_root / "Summer Lecture" / "Summer Lecture.mkv",
+        duration=3900,
+        subs=[],
+        inner=[],
+        inner_text=False,
+    )
+
+    touch_video(
+        movies_root / "Northbound" / "Northbound.mkv",
+        duration=5520,
+        subs=["ar"],
+        inner=["en"],
+        inner_text=True,
+        lines=900,
+        translated=900,
+        target="ar",
+    )
+
+    touch_video(
+        movies_root / "Morning Bakery" / "Morning Bakery.mkv",
+        duration=5400,
+        subs=["ja"],
+        inner=["ja"],
+        inner_text=True,
+    )
+
+    seen_folders = list(dict.fromkeys(folders))
+    return library.Library(roots=[str(series_root), str(movies_root)], watch=False, videos=videos, folders=seen_folders)
+
+
 def main() -> None:
+    import subloc.library as libmod
+    import subloc.posters as posters_mod
     import subloc.ui.app as A
     from subloc.config import Config
     from subloc.style import PRESETS
@@ -112,6 +489,10 @@ def main() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="subloc-shots-"))
     video = make_demo(tmp)
     make_recent(tmp, video)
+    lib_data = tmp / "data"
+    libmod.data_dir = lambda: lib_data  # type: ignore[assignment]
+    posters_mod.posters_dir = lambda: lib_data / "library_posters"  # type: ignore[assignment]
+    libmod.save = lambda lib: None  # type: ignore[assignment]
     A.Config.load = classmethod(
         lambda cls: Config(
             setup_done=True,
@@ -120,6 +501,8 @@ def main() -> None:
             speech_model="tinyasr",
             migrated_qsettings=True,
             seen_release_notice="subloc-gemma4-e4b-v1",
+            library_view="cards",
+            library_posters="ask",
         )
     )  # don't touch the developer's settings
     A.Config.save = lambda self: None  # type: ignore[method-assign]
@@ -133,6 +516,8 @@ def main() -> None:
     )
     app = QApplication([])
     app.setStyle("Fusion")
+    fake_lib = make_library(tmp / "library")
+    libmod.load = lambda: fake_lib  # type: ignore[assignment]
     state: dict = {}
     steps: list[tuple[int, object]] = []
 
@@ -190,6 +575,7 @@ def main() -> None:
 
     def working():
         w = state["w"]
+        w.resize(1320, 820)
         w.open_video(video)
         j = w.jobp
         j.player.shutdown()  # its position updates would move the highlighted line
@@ -237,8 +623,19 @@ def main() -> None:
         s._go(1)
         state["s"] = s
 
+    def library_cards():
+        w = state["w"]
+        w.resize(1320, 910)
+        w.lib = fake_lib
+        w.libp.set_view_mode("cards")
+        w.libp.set_poster_mode("ask")
+        w.libp.set_library(fake_lib, "ar")
+        w.show_page("library")
+
     step(300, window("en"))
     step(1200, shot("home"))
+    step(200, library_cards)
+    step(600, shot("library"))
     step(200, working)
     step(400, shot("working"))
     step(200, review)
@@ -250,6 +647,8 @@ def main() -> None:
     step(200, lambda: state["s"].close())
     step(200, window("ar"))
     step(1200, shot("home-ar"))
+    step(200, library_cards)
+    step(600, shot("library-ar"))
     step(200, working)
     step(400, shot("working-ar"))
     run_next()

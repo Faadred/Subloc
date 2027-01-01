@@ -6,7 +6,7 @@
 
 تهدف مساحة العمل هذه (`Finetune/`) إلى **تخصيص نموذج `Gemma 4 E4B`** (~4.5B معامل نشط / ~8B إجمالي، وحجم ~5.3–5.6 GB بصيغة `Q4_K_M`) لإنتاج **`Subloc-Gemma4-E4B`**: نموذج محلي سريع ومتخصص في ترجمة ترجمات الفيديو (Subtitles) بتنسيق JSON الدقيق الخاص بتطبيق **Subloc (`v3`)** وبأسلوب **الفصحى البيضاء المبسّطة** على غرار Netflix و Prime Video (ترجمة كاملة دون اقتطاع، تعريب الأسماء الأجنبية، احترام جنس المخاطَب بصيغة الياء الظاهرة `أنتي / لكي / كنتي`، وتفادي الأحرف الفارسية)، مع الحفاظ على قدرات النموذج متعددة اللغات.
 
-- **نموذج الأساس:** `google/gemma-4-E4B-it` / `unsloth/gemma-4-E4B-it` (رخصة **Apache 2.0**، أوزان `safetensors` مفتوحة)، مع خطوة اختيارية موصى بها لتشغيل **`p-e-w/heretic` قبل التدريب (Before SFT)** لتقليل الرفض غير المرغوب فيه في حوارات الأفلام الجريئة قبل البدء بـ LoRA SFT. *(ملاحظة: النموذج الافتراضي الحالي في Subloc وهو `HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive` متوفر بصيغة `GGUF` فقط ولا يمكن تدريبه مباشرة.)*
+- **نموذج الأساس:** `google/gemma-4-E4B-it` / `unsloth/gemma-4-E4B-it` (رخصة **Apache 2.0**، أوزان `safetensors` مفتوحة)، مع خطوة اختيارية موصى بها لتشغيل **`p-e-w/heretic` قبل التدريب (Before SFT)** لتقليل الرفض غير المرغوب فيه في حوارات الأفلام الجريئة قبل البدء بـ LoRA SFT. *(أصبح الناتج [`Faadred/Subloc-Gemma4-E4B`](https://huggingface.co/Faadred/Subloc-Gemma4-E4B) الآن النموذج الافتراضي المدمج في Subloc.)*
 - **الاستراتيجية المعتمدة:** عدم التدريب على ملفات `OpenSubtitles` العربية الخام المشوّشة؛ بل **تقطير البيانات (Teacher Distillation)** محلياً بتكلفة `$0` باستخدام نماذج Apache 2.0 قوية (`gemma-4-26B-A4B-it` و `gemma-4-31B-it` و `Qwen3-32B`) فوق نصوص مصدرية نظيفة وبنفس نافذة سياق Subloc (`before=8`، `after=3`، `batch=25`)، يليها تحقق آلي صارم عبر `scripts/schema_validator.py`، ثم تشغيل **`p-e-w/heretic`** (اختياري، قبل SFT لمعالجة أي انحراف KL طفيف أثناء التدريب)، ثم تدريب **BF16 LoRA / QLoRA** (عبر Unsloth + TRL داخل **WSL2 Ubuntu**)، ثم **DPO** اختياري، ثم تحويل `GGUF` مع **`imatrix` متعدد اللغات**.
 - **العتاد المرجعي:** بطاقة **RTX 4090 (24 GB VRAM)** + **96 GB RAM** على نظام Windows + WSL2 Ubuntu (بيئة Python معزولة تماماً عن `.venv` الخاصة بالتطبيق).
 - **للتفاصيل الكاملة والروابط الموثّقة:** راجع [RESEARCH_REPORT.md](RESEARCH_REPORT.md).
@@ -20,7 +20,7 @@
 | Item | Specification |
 | --- | --- |
 | **Target Model Name** | **`Subloc-Gemma4-E4B`** |
-| **Base Checkpoint** | [`unsloth/gemma-4-E4B-it`](https://huggingface.co/unsloth/gemma-4-E4B-it) / [`google/gemma-4-E4B-it`](https://huggingface.co/google/gemma-4-E4B-it) (**Apache 2.0**, ungated BF16 safetensors). *Do NOT attempt to train from Subloc's current default `HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive` (`subloc/catalog.py`) — it is GGUF-only (no `.safetensors`).* |
+| **Base Checkpoint** | [`unsloth/gemma-4-E4B-it`](https://huggingface.co/unsloth/gemma-4-E4B-it) / [`google/gemma-4-E4B-it`](https://huggingface.co/google/gemma-4-E4B-it) (**Apache 2.0**, ungated BF16 safetensors). *Now published as [`Faadred/Subloc-Gemma4-E4B`](https://huggingface.co/Faadred/Subloc-Gemma4-E4B) and wired as Subloc's default built-in translator (`subloc/catalog.py`). Do NOT train from GGUF-only checkpoints (no `.safetensors`).* |
 | **Architecture Specs** | ~4.5B effective / ~8B total parameters, 42 layers with **Per-Layer Embeddings (PLE)**, shared KV layers (`num_kv_shared_layers`), 128K native context. |
 | **Runtime Target Size** | **~5.3–5.6 GB** (`Q4_K_M` GGUF with `q8_0` token embeddings & output tensor, fits 6–8 GB GPUs) + `Q6_K` quality reference build. |
 | **Primary Objective** | Master Subloc's exact `v3` JSON subtitle format, eliminate 4B clause truncations, nail Netflix/Prime natural MSA Arabic (idiomatic dialogue, full proper-noun Arabization, visible feminine `ي`, zero Persian/Latin leaks, accurate `to`/`speaker`/`voice` agreement), and preserve multilingual fidelity (`en`, `ja`, `ko`, `tr`, `it`, `es`, `fr`, `de` → `ar`, plus ~10% non-Arabic target retention). |
@@ -219,4 +219,4 @@ Every training record **must mirror `subloc/translate.py` and `subloc/langs.py` 
   - [ ] Re-quantize with full multilingual subtitle `imatrix` (`Q4_K_M` + `Q6_K`)
 - [ ] **Phase 4 — Final Evaluation & Release Decision:**
   - [ ] Complete head-to-head benchmark vs stock `Gemma4-E4B` & `Gemma 4 26B` (Arabic quality, truncation rate, gender accuracy, non-Arabic retention, tok/s)
-  - [ ] Decide whether to publish `Subloc-Gemma4-E4B-GGUF` on Hugging Face (Apache 2.0) and wire into `subloc/catalog.py`
+  - [x] Publish [`Faadred/Subloc-Gemma4-E4B`](https://huggingface.co/Faadred/Subloc-Gemma4-E4B) (Apache 2.0, `Q4_K_M` default + `Q6_K`) on Hugging Face and wire into `subloc/catalog.py`

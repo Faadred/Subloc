@@ -16,6 +16,8 @@ vids/
 __pycache__/
 *.pyc
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
 # Any media file, anywhere in the project
 *.mp4
@@ -48,6 +50,18 @@ busy.json
 thumbs/
 library_posters/
 *.part
+*.log
+*.tmp
+
+# Local model weights and imatrix files (never commit weights anywhere)
+*.gguf
+*.imatrix
+*.safetensors
+
+# OS metadata
+Thumbs.db
+.DS_Store
+desktop.ini
 
 # Build output (tools/build.py)
 /build/
