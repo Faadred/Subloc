@@ -24,12 +24,21 @@ class Config:
     ui_lang: str = "en"
     provider: str = "builtin"  # "builtin" (Subloc runs llama-server) | "server" (LM Studio, Ollama, any address)
     server_url: str = "http://localhost:1234"
+    server_api_key: str = ""
     builtin_model: str = "gemma-4-e4b"  # translator catalog id (catalog.TRANSLATORS) or a path to a .gguf file
+    builtin_ctx: int = 8192
+    builtin_device: str = "auto"  # "auto" (GPU if available) | "cpu" (processor only)
     speech_model: str = "tinyasr"
     source: str | None = None
     target: str = "ar"
     llm_model: str | None = None
     parallel: int = 2
+    batch_size: int = 25
+    context_before: int = 8
+    context_after: int = 3
+    temperature: float = 0.3
+    custom_instructions: str = ""
+    system_prompt_override: str = ""
     glossary: bool = False
     voices: bool = False
     scene_pass: bool = False
@@ -62,6 +71,60 @@ class Config:
         if self.builtin_model in TRANSLATORS:
             return models_dir() / "llm" / TRANSLATORS[self.builtin_model].file
         return Path(self.builtin_model) if self.builtin_model else None
+
+
+def installed_llm_models(current: str = "") -> list[tuple[str, str]]:
+    """Return deduplicated ``[(value, label), ...]`` for installed local GGUF translator models.
+
+    Catalog models use their catalog id as ``value``; hub and custom ``.gguf`` files use their full path.
+    """
+    from .catalog import TRANSLATORS
+
+    def norm(p: Path) -> str:
+        return os.path.normcase(str(p.resolve()))
+
+    out: list[tuple[str, str]] = []
+    seen_values: set[str] = set()
+    seen_paths: set[str] = set()
+    llm_dir = models_dir() / "llm"
+
+    for tid, m in TRANSLATORS.items():
+        path = llm_dir / m.file
+        if path.exists():
+            out.append((tid, m.label))
+            seen_values.add(tid)
+            seen_paths.add(norm(path))
+
+    if llm_dir.is_dir():
+        for path in sorted(llm_dir.glob("*.gguf"), key=lambda p: p.name.lower()):
+            key = norm(path)
+            if key in seen_paths:
+                continue
+            val = str(path)
+            out.append((val, path.stem))
+            seen_values.add(val)
+            seen_paths.add(key)
+
+        hub_dir = llm_dir / "hub"
+        if hub_dir.is_dir():
+            for path in sorted(hub_dir.rglob("*.gguf"), key=lambda p: str(p).lower()):
+                key = norm(path)
+                if key in seen_paths:
+                    continue
+                val = str(path)
+                out.append((val, path.stem))
+                seen_values.add(val)
+                seen_paths.add(key)
+
+    if current and current not in seen_values and current not in TRANSLATORS:
+        cp = Path(current)
+        if cp.suffix.lower() == ".gguf" and cp.exists():
+            key = norm(cp)
+            if key not in seen_paths:
+                val = str(cp)
+                out.append((val, cp.stem))
+
+    return out
 
 
 def migrate_qsettings(cfg: Config) -> bool:

@@ -80,7 +80,9 @@ GIVEN_RULE = (
 )
 
 
-def _system(src: str, tgt: str, tgt_code: str, title: str | None, voices: bool = False, given: bool = False) -> str:
+def default_system_prompt(
+    src: str, tgt: str, tgt_code: str, title: str | None = None, voices: bool = False, given: bool = False
+) -> str:
     s = (
         f"You translate video subtitles from {src} into {tgt}. "
         f"Each input line is one subtitle shown on screen. Keep the speaker's tone (casual, rude, polite, joking). "
@@ -108,12 +110,16 @@ def _system(src: str, tgt: str, tgt_code: str, title: str | None, voices: bool =
     return s
 
 
-def _batches(cues: list[Cue]) -> list[list[Cue]]:
-    """Batches of ~BATCH cues that never cut a sentence group in half."""
+_system = default_system_prompt
+
+
+def _batches(cues: list[Cue], batch_size: int = BATCH) -> list[list[Cue]]:
+    """Batches of ~batch_size cues that never cut a sentence group in half."""
+    size = max(1, batch_size)
     out: list[list[Cue]] = []
     cur: list[Cue] = []
     for c, cont in zip(cues, continuation_flags(cues), strict=True):
-        if len(cur) >= BATCH and not cont:
+        if len(cur) >= size and not cont:
             out.append(cur)
             cur = []
         cur.append(c)
@@ -309,6 +315,13 @@ def translate(
     workers: int = PARALLEL,
     should_stop: Callable[[], bool] = lambda: False,
     listeners: dict[int, str | None] | None = None,
+    batch_size: int = BATCH,
+    context_before: int = CONTEXT_BEFORE,
+    context_after: int = CONTEXT_AFTER,
+    temperature: float = 0.3,
+    custom_instructions: str = "",
+    system_prompt_override: str = "",
+    video_note: str = "",
 ) -> None:
     """Fill cue.translation in place. Skips cues already translated (resume). `listeners` (subloc.addressee):
     who each line is spoken to, decided beforehand; without it the answer says that too."""
@@ -318,10 +331,27 @@ def translate(
     # All lines decided beforehand (the scene pass) → the rule for given listeners. Only some (the user's own
     # choices) → with voices the translator still decides the others, and copies the given ones.
     all_given = given is not None and (who is None or all(c.id in given for c in cues))
-    system = _system(src, tgt, tgt_code, title, voices=who is not None, given=all_given)
+    if system_prompt_override.strip():
+        system = system_prompt_override.strip()
+        if who is not None and not all_given:
+            system += VOICES_RULE
+        elif all_given:
+            system += GIVEN_RULE
+        if title:
+            system += f"\n\nThe video is titled: {title}"
+    else:
+        system = default_system_prompt(src, tgt, tgt_code, title, voices=who is not None, given=all_given)
     if given is not None and not all_given:
         system += (' Some lines already say who they are spoken to ("to", with "to_voice"), set by the user: for '
                    'those, write that "to" again and use it.')  # fmt: skip
+    if custom_instructions.strip():
+        system += f"\n\nAdditional translation instructions:\n{custom_instructions.strip()}"
+    if video_note.strip():
+        system += f"\n\nContext for this video:\n{video_note.strip()}"
+    temp = max(0.0, min(1.0, float(temperature)))
+    before_n = max(0, int(context_before))
+    after_n = max(0, int(context_after))
+    size_n = max(1, int(batch_size))
     pos = {c.id: i for i, c in enumerate(cues)}
     flags = {c.id: f for c, f in zip(cues, continuation_flags(cues), strict=True)}
 
@@ -332,18 +362,18 @@ def translate(
         translator); a server that rejects it gets the plain format, so voices never cost a translation."""
         if to is not None and not plain[0]:
             try:
-                return client.chat(model, msgs, json_schema=schema_for(batch, to), temperature=0.3, reasoning="none")
+                return client.chat(model, msgs, json_schema=schema_for(batch, to), temperature=temp, reasoning="none")
             except (ContextTooLong, TranslatorUnavailable, ModelNotAvailable):
                 raise
             except SublocError as e:
                 plain[0] = True
                 log(f"  the translator didn't accept the speaker format ({e}); translating without it")
-        return client.chat(model, msgs, json_schema=schema_for(batch), temperature=0.3, reasoning="none")
+        return client.chat(model, msgs, json_schema=schema_for(batch), temperature=temp, reasoning="none")
 
     def call(batch: list[Cue]) -> dict[int, str]:
         i0, i1 = pos[batch[0].id], pos[batch[-1].id]
-        before = cues[max(0, i0 - CONTEXT_BEFORE) : i0]
-        after = cues[i1 + 1 : i1 + 1 + CONTEXT_AFTER]
+        before = cues[max(0, i0 - before_n) : i0]
+        after = cues[i1 + 1 : i1 + 1 + after_n]
         ids = {c.id for c in batch}
         # Only mark a continuation when the cue it continues is in this same request.
         cont = {c.id: flags[c.id] and pos[c.id] > 0 and cues[pos[c.id] - 1].id in ids for c in batch}
@@ -447,7 +477,7 @@ def translate(
             if on_batch_done:
                 on_batch_done()
 
-    batches = [todo for b in _batches(cues) if (todo := [c for c in b if not c.translation])]
+    batches = [todo for b in _batches(cues, size_n) if (todo := [c for c in b if not c.translation])]
     if not batches:
         return
     # First batch alone so the next ones start with real translated context (names, tone).

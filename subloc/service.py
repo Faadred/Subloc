@@ -9,6 +9,7 @@ share.
 """
 
 import glob
+import math
 import threading
 import time
 import uuid
@@ -60,7 +61,35 @@ class Settings:
     style: SubStyle | None = None  # None = the default look (plain .srt)
     provider: str = "builtin"  # "builtin" (Subloc runs llama-server) | "server" (LM Studio, Ollama…)
     server_url: str = "http://localhost:1234"
+    server_api_key: str = ""
     builtin_model: Path | None = None
+    builtin_ctx: int = 8192
+    builtin_device: str = "auto"
+    batch_size: int = 25
+    context_before: int = 8
+    context_after: int = 3
+    temperature: float = 0.3
+    custom_instructions: str = ""
+    system_prompt_override: str = ""
+
+
+def _clamp_int(val: Any, lo: int, hi: int, default: int) -> int:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        return max(lo, min(hi, int(val)))
+    except (ValueError, TypeError):
+        return default
+
+
+def _clamp_float(val: Any, lo: float, hi: float, default: float) -> float:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        f = float(val)
+    except (ValueError, TypeError):
+        return default
+    return max(lo, min(hi, f)) if math.isfinite(f) else default
 
 
 def settings() -> Settings:
@@ -72,23 +101,28 @@ def settings() -> Settings:
             style = SubStyle.from_dict(cfg.style)
         except (ValueError, TypeError, KeyError):
             style = DEFAULT
-    try:
-        parallel = max(1, min(4, int(cfg.parallel if cfg.parallel is not None else 2)))
-    except (ValueError, TypeError):
-        parallel = 2
     return Settings(
         target=cfg.target or "ar",
         source=cfg.source or None,
         asr_model=cfg.speech_model or "tinyasr",
         llm_model=cfg.llm_model or None,
-        parallel=parallel,
+        parallel=_clamp_int(cfg.parallel, 1, 4, 2),
         glossary=bool(cfg.glossary),
         voices=bool(cfg.voices),
         scene_pass=bool(cfg.scene_pass),
         style=None if style == DEFAULT else style,
         provider=cfg.provider,
         server_url=cfg.server_url,
+        server_api_key=cfg.server_api_key if isinstance(cfg.server_api_key, str) else "",
         builtin_model=cfg.builtin_model_path() if cfg.provider == "builtin" else None,
+        builtin_ctx=_clamp_int(cfg.builtin_ctx, 2048, 65536, 8192),
+        builtin_device="cpu" if cfg.builtin_device == "cpu" else "auto",
+        batch_size=_clamp_int(cfg.batch_size, 5, 60, 25),
+        context_before=_clamp_int(cfg.context_before, 0, 30, 8),
+        context_after=_clamp_int(cfg.context_after, 0, 15, 3),
+        temperature=_clamp_float(cfg.temperature, 0.0, 1.0, 0.3),
+        custom_instructions=cfg.custom_instructions if isinstance(cfg.custom_instructions, str) else "",
+        system_prompt_override=cfg.system_prompt_override if isinstance(cfg.system_prompt_override, str) else "",
     )
 
 
@@ -108,12 +142,24 @@ def make_options(st: Settings, **overrides: Any) -> Options:
     from .engine import BuiltinEngine
 
     builtin = st.builtin_model if st.provider == "builtin" else None
-    engine = BuiltinEngine(builtin, parallel=st.parallel) if builtin else None
+    engine = (
+        BuiltinEngine(
+            builtin,
+            use_gpu=(st.builtin_device != "cpu"),
+            parallel=st.parallel,
+            ctx_per_request=st.builtin_ctx,
+        )
+        if builtin
+        else None
+    )
     opt = Options(
         target=st.target, source=st.source, asr_model=st.asr_model, llm_model=None if engine else st.llm_model,
-        llm_url=st.server_url, engine=engine, parallel=st.parallel, auto_glossary=st.glossary, style=st.style,
-        voices=st.voices, scene_pass=st.scene_pass,
+        llm_url=st.server_url, llm_api_key=st.server_api_key, engine=engine, parallel=st.parallel,
+        auto_glossary=st.glossary, style=st.style, voices=st.voices, scene_pass=st.scene_pass,
         prefer_builtin_subs=True,
+        batch_size=st.batch_size, context_before=st.context_before, context_after=st.context_after,
+        temperature=st.temperature, custom_instructions=st.custom_instructions,
+        system_prompt_override=st.system_prompt_override,
     )  # fmt: skip
     return replace(opt, **overrides)
 
@@ -126,7 +172,7 @@ def translator_status(st: Settings) -> dict:
     from .llm import LMStudio
 
     try:
-        models = LMStudio(st.server_url, timeout=4).list_models()
+        models = LMStudio(st.server_url, timeout=4, api_key=st.server_api_key).list_models()
     except Exception:
         return {"kind": "server", "url": st.server_url, "ready": False,
                 "problem": f"No translator answers at {st.server_url}: start LM Studio's server."}  # fmt: skip
@@ -139,9 +185,19 @@ def translator_status(st: Settings) -> dict:
 
 def settings_report(st: Settings) -> dict:
     style = next((n for n, s in PRESETS.items() if s == st.style), "Custom") if st.style else "Classic"
-    return {"target": st.target, "source": st.source or "auto", "speech_model": st.asr_model,
-            "translator": st.provider, "parallel": st.parallel, "name_list": st.glossary,
-            "style": style}  # fmt: skip
+    return {
+        "target": st.target,
+        "source": st.source or "auto",
+        "speech_model": st.asr_model,
+        "translator": st.provider,
+        "parallel": st.parallel,
+        "builtin_ctx": st.builtin_ctx,
+        "batch_size": st.batch_size,
+        "context_before": st.context_before,
+        "context_after": st.context_after,
+        "name_list": st.glossary,
+        "style": style,
+    }
 
 
 # ---------------------------------------------------------------- describing things

@@ -20,7 +20,7 @@ from .style import SubStyle, write_ass
 from .subparse import guess_language
 from .subparse import parse as parse_subs
 from .subtitles import write_srt
-from .translate import MAX_PARALLEL, PARALLEL, lang_name, translate
+from .translate import BATCH, CONTEXT_AFTER, CONTEXT_BEFORE, MAX_PARALLEL, PARALLEL, lang_name, translate
 
 
 class Cancelled(Exception):
@@ -34,9 +34,17 @@ class Options:
     asr_model: str = "tinyasr"
     llm_model: str | None = None  # None = whatever is loaded in LM Studio
     llm_url: str = "http://localhost:1234"
+    llm_api_key: str = ""
     audio_track: int | None = None  # None = original-language track (see default_audio_track)
     subs_track: int | None = None  # set = translate this built-in subtitle track instead of listening
     parallel: int = PARALLEL  # translation requests sent to LM Studio at once (1–4)
+    batch_size: int = BATCH
+    context_before: int = CONTEXT_BEFORE
+    context_after: int = CONTEXT_AFTER
+    temperature: float = 0.3
+    custom_instructions: str = ""
+    system_prompt_override: str = ""
+    video_note: str = ""
     retranscribe: bool = False
     retranslate: bool = False
     auto_glossary: bool = False  # find names first; keep spellings consistent (folder glossary file)
@@ -393,6 +401,13 @@ def _translate_and_write(video, opt, proj, save, rep, cancel, outputs):
         should_stop=cancel.is_set,
         workers=workers,
         listeners=listeners,
+        batch_size=opt.batch_size,
+        context_before=opt.context_before,
+        context_after=opt.context_after,
+        temperature=opt.temperature,
+        custom_instructions=opt.custom_instructions,
+        system_prompt_override=opt.system_prompt_override,
+        video_note=opt.video_note,
     )
     save()
     check()
@@ -478,7 +493,9 @@ def _listeners(video, opt, proj, save, rep, cancel, client, model, tr_key, worke
 
 def _client(opt: Options) -> LMStudio:
     """The translator: Subloc's own engine (started on demand) or the configured server."""
-    return LMStudio(opt.engine.ensure_running() if opt.engine is not None else opt.llm_url)
+    if opt.engine is not None:
+        return LMStudio(opt.engine.ensure_running())
+    return LMStudio(opt.llm_url, api_key=opt.llm_api_key)
 
 
 def _resolve_model(client: LMStudio, opt: Options) -> str:
@@ -547,9 +564,25 @@ def retranslate_lines(video: Path, cue_ids: list[int], opt: Options, listener: s
     decided = {int(k): v for k, v in saved.items()} if saved else None  # who each line is to, as decided before
     listeners = _with_fixed(decided, proj)
     try:
-        translate(proj.cues, client, model, proj.language, target, title=video.stem, glossary=glossary,
-                  log=lambda m: None, workers=max(1, min(opt.parallel, MAX_PARALLEL)),
-                  listeners=listeners)  # fmt: skip
+        translate(
+            proj.cues,
+            client,
+            model,
+            proj.language,
+            target,
+            title=video.stem,
+            glossary=glossary,
+            log=lambda m: None,
+            workers=max(1, min(opt.parallel, MAX_PARALLEL)),
+            listeners=listeners,
+            batch_size=opt.batch_size,
+            context_before=opt.context_before,
+            context_after=opt.context_after,
+            temperature=opt.temperature,
+            custom_instructions=opt.custom_instructions,
+            system_prompt_override=opt.system_prompt_override,
+            video_note=opt.video_note,
+        )
     finally:
         for c in proj.cues:
             if c.id in wanted and not c.translation:

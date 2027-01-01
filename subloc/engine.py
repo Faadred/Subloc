@@ -102,7 +102,9 @@ class BuiltinEngine:
                 from .hardware import detect
 
                 hw = detect()
-                self.backend, self.use_gpu = pick_backend(bool(hw.nvidia), bool(hw.other_gpus))
+                backend, gpu_ok = pick_backend(bool(hw.nvidia), bool(hw.other_gpus))
+                self.backend = backend
+                self.use_gpu = self.use_gpu and gpu_ok
             exe = (_backend_dir(self.backend) or _vendor() / self.backend) / "llama-server.exe"
             self.port = _free_port()
             log_dir = data_dir() / "logs"

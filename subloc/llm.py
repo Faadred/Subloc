@@ -34,10 +34,15 @@ class ModelInfo:
 
 
 class LMStudio:
-    def __init__(self, base_url: str = DEFAULT_URL, timeout: float = 600):
+    def __init__(self, base_url: str = DEFAULT_URL, timeout: float = 600, api_key: str = ""):
         self.base_url = base_url.rstrip("/")
+        self.api_key = api_key.strip()
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         # Fail fast when nothing is listening; allow long answers (first request may load the model).
-        self.http = httpx.Client(timeout=httpx.Timeout(timeout, connect=5.0))
+        self.http = httpx.Client(timeout=httpx.Timeout(timeout, connect=5.0), headers=headers)
+
+    def _scrub(self, text: str) -> str:
+        return text.replace(self.api_key, "***") if self.api_key else text
 
     def list_models(self) -> list[ModelInfo]:
         """Chat-capable models (LLM/VLM), loaded ones first. Uses LM Studio's richer endpoint when
@@ -66,15 +71,15 @@ class LMStudio:
             raise TranslatorUnavailable(
                 "Can't reach the translator server. Make sure LM Studio, Ollama, or your local server is running, "
                 "then press Start again — progress is kept.",
-                str(e),
+                self._scrub(str(e)),
             ) from e
         except httpx.ReadTimeout as e:
-            raise SublocError("The translator server took too long to answer.", str(e)) from e
+            raise SublocError("The translator server took too long to answer.", self._scrub(str(e))) from e
         except httpx.RemoteProtocolError as e:  # server closed mid-answer (stopped / crashed)
             raise TranslatorUnavailable(
                 "The translator server stopped answering. Check that it's still running, then press Start again — "
                 "progress is kept.",
-                str(e),
+                self._scrub(str(e)),
             ) from e
 
     def default_model(self, need_vision: bool = False) -> ModelInfo | None:
@@ -103,7 +108,7 @@ class LMStudio:
             }
         r = self._request("POST", "/v1/chat/completions", json=body)
         if r.status_code >= 400:
-            text = r.text[:500]
+            text = self._scrub(r.text[:500])
             low = text.lower()
             if "context" in low and ("length" in low or "exceed" in low or "overflow" in low or "too long" in low):
                 raise ContextTooLong("Too much text for the model's context window.", text)
@@ -120,4 +125,6 @@ class LMStudio:
         try:
             return r.json()["choices"][0]["message"]["content"] or ""
         except (ValueError, KeyError, IndexError) as e:
-            raise SublocError("The translator server sent an answer Subloc couldn't read.", r.text[:500]) from e
+            raise SublocError(
+                "The translator server sent an answer Subloc couldn't read.", self._scrub(r.text[:500])
+            ) from e
