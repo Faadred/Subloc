@@ -673,24 +673,30 @@ def _compute_rolling_speed(cache_key: str, now_ts: float, done: int) -> float | 
 
 
 def _build_language_breakdown(
-    source_counts: dict[str, int],
-    valid_counts: dict[str, int],
-    rejected_counts: dict[str, int],
+    source_pair_counts: dict[str, int],
+    valid_pair_counts: dict[str, int],
+    rejected_pair_counts: dict[str, int],
 ) -> list[dict[str, Any]]:
-    codes = set(source_counts) | set(valid_counts) | set(rejected_counts)
+    pairs = set(source_pair_counts) | set(valid_pair_counts) | set(rejected_pair_counts)
     rows: list[dict[str, Any]] = []
-    for code in codes:
-        target = int(source_counts.get(code, 0))
-        valid = int(valid_counts.get(code, 0))
-        rejected = int(rejected_counts.get(code, 0))
+    for pair_key in pairs:
+        if "-" in pair_key:
+            src_code, tgt_code = pair_key.split("-", 1)
+        else:
+            src_code, tgt_code = pair_key, "ar"
+        target = int(source_pair_counts.get(pair_key, 0))
+        valid = int(valid_pair_counts.get(pair_key, 0))
+        rejected = int(rejected_pair_counts.get(pair_key, 0))
         done = valid + rejected
         pct = round((done / target) * 100.0, 1) if target > 0 else 0.0
+        src_ar = LANG_NAMES_AR.get(src_code, src_code.upper())
+        tgt_ar = LANG_NAMES_AR.get(tgt_code, tgt_code.upper())
         rows.append(
             {
-                "src_code": code,
-                "tgt_code": "ar",
-                "label_ar": LANG_NAMES_AR.get(code, code.upper()),
-                "pair": f"{code} → ar",
+                "src_code": src_code,
+                "tgt_code": tgt_code,
+                "label_ar": f"{src_ar} ← {tgt_ar}",
+                "pair": f"{src_code} → {tgt_code}",
                 "target": target,
                 "valid": valid,
                 "rejected": rejected,
@@ -698,7 +704,7 @@ def _build_language_breakdown(
                 "progress_pct": pct,
             }
         )
-    rows.sort(key=lambda r: (-r["target"], -r["done"], r["src_code"]))
+    rows.sort(key=lambda r: (-r["target"], -r["done"], r["src_code"], r["tgt_code"]))
     return rows
 
 
@@ -793,9 +799,9 @@ def collect_status(
         for code, count in issues_sorted
     ]
     languages = _build_language_breakdown(
-        sources["lang_counts"],
-        train["src_lang_counts"],
-        rejected["src_lang_counts"],
+        sources["pair_counts"],
+        train["pair_counts"],
+        rejected["pair_counts"],
     )
 
     return {
@@ -1783,7 +1789,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
             <span>توزيع اللغات</span>
             <button class="info-badge" type="button" data-help="help-languages" title="اشرح هذه البطاقة">؟</button>
           </div>
-          <span class="card-sub">المصدر ← العربية</span>
+          <span class="card-sub">أزواج اللغات</span>
         </div>
         <div id="help-languages" class="inline-help">
           يُظهر تقدّم التقطير لكل لغة مصدر (الإنجليزية، اليابانية، الكورية، وغيرها)
@@ -1832,7 +1838,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
             <tr>
               <th style="width:48px;text-align:center;">ID</th>
               <th style="width:46%;text-align:left;">النص الأصلي</th>
-              <th>الترجمة العربية</th>
+              <th>الترجمة (الهدف)</th>
             </tr>
           </thead>
           <tbody id="samples-body">
@@ -1959,7 +1965,10 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
       node.className = "chk-dot" + (state ? " " + state : "");
     };
 
-    setDot("chk-engine", health.llama_running || health.status === "completed" ? "ok" : "err");
+    const engineDot = health.llama_running || health.status === "completed"
+      ? "ok"
+      : health.status === "healthy" ? "warn" : "err";
+    setDot("chk-engine", engineDot);
     const age = timing.seconds_since_update;
     const freshState = age !== null && age < 60
       ? "ok"
@@ -2064,6 +2073,10 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
       engEl.textContent = "انتهى";
       engEl.className = "kpi-value accent";
       $("kpi-engine-detail").textContent = "تم إنجاز جميع الدفعات";
+    } else if (health.status === "healthy") {
+      engEl.textContent = "نشط";
+      engEl.className = "kpi-value ok";
+      $("kpi-engine-detail").textContent = `تحديث ملفات نشط • آخر كتابة ${fmtAge(timing.seconds_since_update)}`;
     } else {
       engEl.textContent = "متوقف";
       engEl.className = "kpi-value " + (health.status === "stalled" ? "err" : "warn");
@@ -2183,7 +2196,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
         const srcTd = el("td", "src-cell", s.src || "—");
         srcTd.setAttribute("dir", "auto");
         const arTd = el("td", "ar-cell", s.ar || "—");
-        arTd.setAttribute("dir", "rtl");
+        arTd.setAttribute("dir", s.tgt_code === "ar" ? "rtl" : "auto");
         tr.appendChild(srcTd);
         tr.appendChild(arTd);
         tbody.appendChild(tr);

@@ -422,6 +422,94 @@ def test_render_html_contains_theme_and_arabic_guide() -> None:
     assert "/api/status" in html
 
 
+def test_multi_target_language_pairs_preserved(tmp_path: Path) -> None:
+    sources = tmp_path / "pilot_sources.jsonl"
+    train = tmp_path / "train_sft.jsonl"
+    rejected = tmp_path / "rejected.jsonl"
+    log = tmp_path / "distill.log"
+    stats = tmp_path / "distill_stats.json"
+
+    _write_jsonl(
+        sources,
+        [
+            {"batch_id": "en-ar-1", "src_code": "en", "tgt_code": "ar"},
+            {"batch_id": "en-fr-1", "src_code": "en", "tgt_code": "fr"},
+            {"batch_id": "ar-en-1", "src_code": "ar", "tgt_code": "en"},
+            {"batch_id": "ja-ar-1", "src_code": "ja", "tgt_code": "ar"},
+        ],
+    )
+    ar_en_rec = {
+        "messages": [
+            {"role": "system", "content": "Translate into English."},
+            {"role": "user", "content": "prompt"},
+            {
+                "role": "assistant",
+                "content": json.dumps({"lines": [{"id": 1, "src": "مرحبًا", "text": "Hello"}]}, ensure_ascii=False),
+            },
+        ],
+        "meta": {"batch_id": "ar-en-1", "src_code": "ar", "tgt_code": "en", "has_asr": False, "attempts": 1},
+    }
+    en_fr_rec = {
+        "messages": [
+            {"role": "system", "content": "Translate into French."},
+            {"role": "user", "content": "prompt"},
+            {
+                "role": "assistant",
+                "content": json.dumps({"lines": [{"id": 1, "src": "Hello", "text": "Bonjour"}]}, ensure_ascii=False),
+            },
+        ],
+        "meta": {"batch_id": "en-fr-1", "src_code": "en", "tgt_code": "fr", "has_asr": False, "attempts": 1},
+    }
+    _write_jsonl(train, [ar_en_rec, en_fr_rec])
+
+    snap = dashboard.collect_status(
+        sources_path=sources,
+        train_path=train,
+        rejected_path=rejected,
+        log_path=log,
+        stats_path=stats,
+        check_process=lambda: True,
+    )
+    by_pair = {row["pair"]: row for row in snap["languages"]}
+    assert "ar → ar" not in by_pair
+    assert set(by_pair) == {"en → ar", "en → fr", "ar → en", "ja → ar"}
+    assert by_pair["ar → en"]["tgt_code"] == "en"
+    assert by_pair["ar → en"]["done"] == 1
+    assert by_pair["ar → en"]["label_ar"] == "العربية ← الإنجليزية"
+    assert by_pair["en → fr"]["done"] == 1
+    assert by_pair["en → ar"]["done"] == 0
+    assert snap["samples"][0]["tgt_code"] == "fr"
+
+
+def test_collect_status_all_files_missing(tmp_path: Path) -> None:
+    snap = dashboard.collect_status(
+        sources_path=tmp_path / "missing_sources.jsonl",
+        train_path=tmp_path / "missing_train.jsonl",
+        rejected_path=tmp_path / "missing_rejected.jsonl",
+        log_path=tmp_path / "missing_distill.log",
+        stats_path=tmp_path / "missing_stats.json",
+        check_process=lambda: False,
+    )
+    assert snap["health"]["status"] == "stalled"
+    assert snap["progress"]["total_batches"] == 0
+    assert snap["progress"]["done_batches"] == 0
+    assert snap["progress"]["pass_rate_pct"] is None
+    assert snap["speed"]["eta_minutes"] is None
+    assert snap["languages"] == []
+    assert snap["samples"] == []
+    assert snap["log"]["lines"] == []
+    assert not any(snap["files"].values())
+
+
+def test_render_html_no_unsafe_dom_sinks() -> None:
+    html = dashboard.render_html()
+    for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+        assert sink not in html, f"Unsafe DOM sink found in dashboard HTML: {sink}"
+    assert "أزواج اللغات" in html
+    assert "تحديث ملفات نشط" in html
+    assert 'arTd.setAttribute("dir", s.tgt_code === "ar" ? "rtl" : "auto")' in html
+
+
 def test_no_invisible_direction_marks_in_dashboard_files() -> None:
     invisible = {
         chr(c) for c in (0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069)
