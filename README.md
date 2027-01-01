@@ -14,7 +14,7 @@
 ### ماذا يفعل؟
 
 - **يستمع ويكتب بسرعة فائقة:** يعمل افتراضيًا بمحرك **TinyASR** على المعالج (أسرع بعشرات الأضعاف من الزمن الحقيقي ودون استهلاك ذاكرة بطاقة الرسوميات، نحو 35 ميغابايت لكل لغة إضافية). ويمكنك في أي وقت اختيار **Whisper** (`large-v3`، `medium`، `small`) من الشاشة الرئيسية أو الإعدادات.
-- **يترجم بفهم للسياق وبصياغة كاملة وطبيعية:** يترجم المشهد كاملًا لا السطر وحده باستخدام **Gemma4-E4B** المدمج افتراضيًا (يعمل مباشرة دون LM Studio أو Ollama)، ولا يمسّ التوقيت أبدًا. موجّه الترجمة المحدّث ينتج ترجمة كاملة ووفية بأسلوب منصّات البث الطبيعية دون حذف أي جملة أو عبارة، مع تعريب الأسماء والأماكن وأسماء الأعمال الأجنبية تعريبًا سليمًا.
+- **يترجم بفهم للسياق وبصياغة كاملة وطبيعية:** يترجم المشهد كاملًا لا السطر وحده باستخدام نموذج **`Subloc-Gemma4-E4B`** المدمج افتراضيًا ([`Faadred/Subloc-Gemma4-E4B`](https://huggingface.co/Faadred/Subloc-Gemma4-E4B)، بنسخة `Q4_K_M` الافتراضية وخيار `Q6_K` الأعلى دقة — يعمل مباشرة دون LM Studio أو Ollama)، ولا يمسّ التوقيت أبدًا. النموذج مضبوط خصيصًا لترجمات Subloc لإنتاج عربية فصحى بيضاء طبيعية بأسلوب منصّات البث دون حذف أي جملة أو عبارة، مع تعريب الأسماء والأماكن وأسماء الأعمال الأجنبية تعريبًا سليمًا.
 - **إعدادات المترجم في مكان واحد:** من **إعدادات المترجم** يمكنك التبديل مباشرة بين المحرّك المدمج (`llama.cpp`) والخادم الخارجي (LM Studio أو Ollama أو أي خادم متوافق مع OpenAI مع مفتاح API اختياري)، وضبط حد السياق (`4K–32K`)، والطلبات المتوازية، والمعالج/بطاقة الرسوميات (GPU/CPU)، ونافذة سياق الحوار، وتعليمات ترجمة إضافية، وخيارات متقدمة لدرجة الحرارة وموجّه النظام، وتحديث `llama.cpp` — دون إعادة تشغيل الإعداد.
 - **ملاحظة سياق اختيارية قبل البدء:** يمكنك إضافة ملاحظة اختيارية لكل فيديو (مثل النوع، النبرة، العلاقات أو أسماء الشخصيات) لتوجيه الترجمة قبل انطلاقها.
 - **ميزات إضافية عند الطلب فقط:** من الإعدادات ← **ميزات إضافية** (معطّلة افتراضيًا ولا تُنزَّل إلا إذا طلبتها): توحيد كتابة الأسماء في كل الحلقات، وتمييز المتحدثين وأصواتهم (رجل/امرأة) وتحديد لمن يُوجَّه الكلام («أنت» لرجل، «أنتي» لامرأة، «أنتم» لمجموعة؛ المؤنث بياء ظاهرة).
@@ -65,7 +65,7 @@ they were made in — and designed so anyone can use it: subtitles can be made i
 ## What it does
 
 - **Listens and writes, fast** — uses **TinyASR** by default on the processor (dozens of times faster than real time, zero GPU memory, ~35 MB per extra language; common languages installed in Setup). Switch to **Whisper** (`large-v3`, `medium`, `small`) anytime in Home or Settings for maximum accuracy on noisy audio, Tagalog, or mixed-language videos.
-- **Translates with context — complete and natural** — runs **Gemma4-E4B** built in by default (~5.3 GB, standalone — no LM Studio or Ollama needed), translating whole scenes without touching timing. The upgraded translation prompt prioritizes complete, faithful, natural streaming-style subtitles with no dropped clauses and proper Arabization of foreign names, places, and titles.
+- **Translates with context — complete and natural** — runs **[`Subloc-Gemma4-E4B`](https://huggingface.co/Faadred/Subloc-Gemma4-E4B)** built in by default (`Q4_K_M`, ~6.15 GB, standalone — no LM Studio or Ollama needed; optional `Q6_K` ~7.02 GB for higher precision), fine-tuned specifically for Subloc's `v3` subtitle pipeline. Translates whole scenes without touching timing, producing complete, natural streaming-style Arabic subtitles with no dropped clauses and proper Arabization of foreign names, places, and titles.
 - **Translator settings in one place** — open **Translator settings** anytime without re-running Setup to switch between the **Built-in** engine (`llama.cpp`) and an **External server** (LM Studio, Ollama, or any OpenAI-compatible server with an optional API key), configure context limit (`4K–32K`), parallel requests, GPU/CPU, dialogue context window, extra translation instructions, advanced temperature and system prompt, and `llama.cpp` updates.
 - **Optional per-video context note** — add a brief context note before starting a video (genre, tone, character names, or relationships) to steer the translation.
 - **Optional Extra features** — neatly tucked under Settings → **Extra features** (all off by default, voice models downloaded only when you ask): consistent character names across episodes, speaker and man/woman voice detection, and listener choice so "you" comes out right in Arabic («هل أنت مستعد؟» to a man, «هل أنتي مستعدة؟» to a woman, «هل أنتم مستعدون؟» to a group — feminine with a visible ي).
@@ -102,14 +102,15 @@ video ─► ffmpeg ─► TinyASR (default, CPU) or Whisper (quiet parts heard 
           optional Extra features (off by default):
           speakers + man/woman voice (NVIDIA Nemotron, local) · name list per folder
                                                                                 ▼
-          local LLM (Gemma4-E4B built in by default) translates numbered lines in
+          local LLM (Subloc-Gemma4-E4B built in by default) translates numbered lines in
           batches with context (timestamps never leave the app; checked line by line)
                                                                                 ▼
           Video.ar.srt  +  styled Video.ar.ass  +  optional burned-in MP4
 ```
 
 The translator is either **built in** (Subloc runs [llama.cpp](https://github.com/ggml-org/llama.cpp)
-with **Gemma4-E4B** by default, or any GGUF model you find with Settings → Find more models) or **your own
+with **[`Subloc-Gemma4-E4B`](https://huggingface.co/Faadred/Subloc-Gemma4-E4B)** `Q4_K_M` by default, optional `Q6_K`
+for 8 GB+ GPUs, or any GGUF model you find with Settings → Find more models) or **your own
 server** — LM Studio, Ollama or any OpenAI-compatible address.
 
 ### Default setup
@@ -119,9 +120,9 @@ Setup is 4 simple steps (Language → Translator → Install → Done) and insta
 | Part | Default | Download |
 |---|---|---|
 | Speech | **TinyASR** (common languages; extra languages ~35 MB on demand) | ~0.24 GB |
-| Translator | **Gemma4-E4B** (built in, standalone, fast on most PCs) | ~5.3 GB |
+| Translator | **[`Subloc-Gemma4-E4B`](https://huggingface.co/Faadred/Subloc-Gemma4-E4B)** (`Q4_K_M` built in, fine-tuned for Subloc; optional `Q6_K` ~7.02 GB) | ~6.15 GB |
 
-Total initial download is **~5.6 GB** (plus CUDA libraries on NVIDIA PCs if not already installed).
+Total initial download is **~6.4 GB** (plus CUDA libraries on NVIDIA PCs if not already installed).
 Want maximum accuracy on heavy whispers/noise or mixed-language videos? Switch **Speech** to **Whisper**
 (`large-v3`, `medium`, or `small`) in Home or Settings — it downloads on first use. Want speakers/voices
 or consistent series names? Turn them on under Settings → **Extra features** (speakers/voices adds ~0.15 GB).

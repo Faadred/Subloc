@@ -205,6 +205,7 @@ AR: dict[str, str] = {
     "Runs a local GGUF model inside Subloc. No other app needed.":
         "يشغّل نموذج GGUF محليًا داخل Subloc. لا حاجة لأي برنامج آخر.",
     "Model": "النموذج",
+    "Subloc models…": "نماذج Subloc…",
     "Choose .gguf…": "اختر ملف .gguf…",
     "Find on Hugging Face…": "البحث في Hugging Face…",
     "GGUF models (*.gguf);;All files (*)": "نماذج GGUF (*.gguf);;كل الملفات (*)",
@@ -585,6 +586,30 @@ AR: dict[str, str] = {
     "Recommended": "مُوصى به",
     "Subloc installs and runs the translator itself. No other app needed.": "يثبّت Subloc المترجم ويشغّله بنفسه. لا حاجة لأي برنامج آخر.",
     "Subloc installs and runs Gemma4-E4B itself. No other app needed.": "يثبّت Subloc نموذج Gemma4-E4B ويشغّله بنفسه. لا حاجة لأي برنامج آخر.",
+    "Subloc installs and runs Subloc-Gemma4-E4B itself. No other app needed.": "يثبّت Subloc نموذج Subloc-Gemma4-E4B ويشغّله بنفسه. لا حاجة لأي برنامج آخر.",
+    # ---- what's new / Subloc-Gemma4-E4B upgrade dialog
+    "What's new in Subloc": "الجديد في Subloc",
+    "Try Subloc-Gemma4-E4B": "جرّب نموذج Subloc-Gemma4-E4B",
+    "Fine-tuned specifically for Subloc subtitles on 44,000+ multilingual lines into natural Arabic.":
+        "مُدرَّب خصيصًا لترجمات Subloc على أكثر من 44,000 سطر متعدد اللغات إلى عربية طبيعية.",
+    "Higher accuracy and complete lines without cut-offs or missing clauses.":
+        "دقة أعلى وترجمة كاملة لكل سطر دون اقتطاع أو حذف للجمل.",
+    "Runs 100% locally on your PC — your existing model stays untouched.":
+        "يعمل محليًا بالكامل على جهازك — ويبقى نموذجك الحالي كما هو دون حذف.",
+    "Fast and balanced · about {n} GB · 6 GB+ GPU":
+        "سريع ومتوازن · نحو {n} غيغابايت · بطاقة رسوميات 6 غيغابايت فأكثر",
+    "Higher precision · about {n} GB · 8 GB+ GPU":
+        "دقة أعلى · نحو {n} غيغابايت · بطاقة رسوميات 8 غيغابايت فأكثر",
+    "Already downloaded on this PC.": "مُنزَّل مسبقًا على هذا الجهاز.",
+    "Best choice for most PCs.": "الخيار الأنسب لمعظم الأجهزة.",
+    "Extra precision when you have 8 GB+ VRAM.": "دقة إضافية عند توفّر 8 غيغابايت فأكثر من ذاكرة الرسوميات.",
+    "Keep current model": "الإبقاء على النموذج الحالي",
+    "Switch to this model": "التبديل إلى هذا النموذج",
+    "Download && switch": "تنزيل والتبديل",
+    "Cancel download": "إلغاء التنزيل",
+    "Download stopped. You can continue later — finished parts are kept.":
+        "توقف التنزيل. يمكنك المتابعة لاحقًا — تُحفظ الأجزاء المكتملة.",
+    "Switched translator to {m}.": "تم تبديل المترجم إلى {m}.",
     "Works offline after setup.": "يعمل دون إنترنت بعد الإعداد.",
     "My own server": "خادمي الخاص",
     "LM Studio, Ollama, llama.cpp or any OpenAI-compatible address.": "خادم LM Studio أو Ollama أو llama.cpp أو أي عنوان متوافق مع OpenAI.",

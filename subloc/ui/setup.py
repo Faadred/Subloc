@@ -217,7 +217,7 @@ class SetupWizard(QDialog):
         self.builtin_card = Card(
             tr("Built-in"),
             [
-                tr("Subloc installs and runs Gemma4-E4B itself. No other app needed."),
+                tr("Subloc installs and runs Subloc-Gemma4-E4B itself. No other app needed."),
                 tr("Works offline after setup."),
             ],
             tr("Recommended"),
@@ -583,9 +583,12 @@ class SetupWizard(QDialog):
         )
 
     def _save(self) -> None:
+        from .whats_new import CURRENT_MODEL_NOTICE
+
         cfg = self.cfg
         was_done = cfg.setup_done
         cfg.setup_done = True
+        cfg.seen_release_notice = CURRENT_MODEL_NOTICE
         cfg.provider = self.provider
         cfg.server_url = self.url.text().strip() or cfg.server_url
         if not was_done or not cfg.speech_model:

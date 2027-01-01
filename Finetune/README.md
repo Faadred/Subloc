@@ -212,7 +212,8 @@ Every training record **must mirror `subloc/translate.py` and `subloc/langs.py` 
   - [x] Run pre-SFT `p-e-w/heretic` on `google/gemma-4-E4B-it` (Pareto Trial 31: refusals `100/100 → 8/100`, KL `0.0914`)
   - [x] Run 2k-batch pilot BF16 LoRA SFT (`r=32`, `alpha=64`, 2 epochs; `train_loss=0.1312`, `eval_loss=0.1326`) → merge BF16 → multilingual `imatrix` → `Q4_K_M` + `Q6_K`
   - [x] Verify both GGUFs load cleanly in Subloc `BuiltinEngine` (`--jinja`, CUDA) and beat stock baseline on held-out Gold Eval (`20/20 = 100.0%` vs `19/20 = 95.0%`, `0` kasra-only feminine vs `12`)
-- [ ] **Phase 3 — Full v1 Scale-Up (10k–15k batches) + Optional DPO:**
+  - [x] Fix non-thinking Gemma 4 `chat_template.jinja` (`<|channel>thought\n<channel|>` when `not enable_thinking`), publish `Q4_K_M` (default) + `Q6_K` to [`Faadred/Subloc-Gemma4-E4B`](https://huggingface.co/Faadred/Subloc-Gemma4-E4B) (Apache 2.0), and make `Subloc-Gemma4-E4B` Subloc's default built-in translator
+- [ ] **Phase 3 — Full v1.0 Scale-Up (10k–15k batches) + Optional DPO:**
   - [ ] Distill & filter full v1 dataset (90% AR mix + 10% multi-target retention)
   - [ ] Train full v1 BF16 LoRA SFT; mine residual failure pairs for Stage-2 DPO if needed
   - [ ] Re-quantize with full multilingual subtitle `imatrix` (`Q4_K_M` + `Q6_K`)

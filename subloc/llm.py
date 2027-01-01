@@ -13,6 +13,7 @@ HINTS: list[tuple[str, str]] = [
     ("bonsai", "Not recommended: 1-bit, low quality"),
     ("mistral", "Not recommended: old, English-focused"),
     ("uncensored", "Use if another model refuses or softens mature dialogue"),
+    ("subloc-gemma4-e4b", "Recommended: fine-tuned for Subloc subtitles"),
     ("gemma-4-26b-a4b", "Recommended: fast, strong Arabic"),
     ("gemma-4-31b", "Best quality, slower"),
     ("qwen3.8-27b", "Strong for Japanese / Korean / Chinese sources"),

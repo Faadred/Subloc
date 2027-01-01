@@ -293,6 +293,10 @@ class TranslatorDialog(QDialog):
 
         model_btns = QHBoxLayout()
         model_btns.setSpacing(8)
+        self.subloc_models_btn = QPushButton("Subloc models…")
+        self.subloc_models_btn.setIcon(icons.icon("download", t.TEXT))
+        self.subloc_models_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.subloc_models_btn.clicked.connect(self._pick_subloc_model)
         self.choose_gguf_btn = QPushButton("Choose .gguf…")
         self.choose_gguf_btn.setIcon(icons.icon("folder-open", t.TEXT))
         self.choose_gguf_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -301,6 +305,7 @@ class TranslatorDialog(QDialog):
         self.hf_search_btn.setIcon(icons.icon("search", t.TEXT))
         self.hf_search_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.hf_search_btn.clicked.connect(self._find_on_hf)
+        model_btns.addWidget(self.subloc_models_btn)
         model_btns.addWidget(self.choose_gguf_btn)
         model_btns.addWidget(self.hf_search_btn)
         model_btns.addStretch()
@@ -617,6 +622,15 @@ class TranslatorDialog(QDialog):
             self.model_combo.addItem(display, model_id)
             idx = self.model_combo.count() - 1
         self.model_combo.setCurrentIndex(idx)
+
+    def _pick_subloc_model(self) -> None:
+        from .whats_new import CURRENT_MODEL_NOTICE, WhatsNewDialog
+
+        dlg = WhatsNewDialog(self, self._cfg_src)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.chosen_id:
+            self._cfg_src.seen_release_notice = CURRENT_MODEL_NOTICE
+            lbl = TRANSLATORS[dlg.chosen_id].label if dlg.chosen_id in TRANSLATORS else dlg.chosen_id
+            self._select_or_add_model(dlg.chosen_id, lbl)
 
     def _pick_gguf(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, tr("Choose a model file"), "", "GGUF (*.gguf)")

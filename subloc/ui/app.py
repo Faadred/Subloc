@@ -75,6 +75,7 @@ from .setup import SetupWizard
 from .shortcuts import SHORTCUTS, ShortcutsDialog
 from .style_dialog import StyleDialog
 from .translator_dialog import TranslatorDialog
+from .whats_new import CURRENT_MODEL_NOTICE, WhatsNewDialog, should_show_model_notice
 from .widgets import TopBar, app_icon, fmt_time
 from .widgets import toast as show_toast
 
@@ -110,6 +111,8 @@ def _short_model_name(name: str) -> str:
     short = name.split("/")[-1]
     low = short.lower()
     for needle, label in (
+        ("subloc-gemma4-e4b-q6", "Subloc-Gemma4-E4B Q6"),
+        ("subloc-gemma4-e4b", "Subloc-Gemma4-E4B"),
         ("gemma-4-e4b", "Gemma4-E4B"),
         ("gemma-4-26b", "Gemma4-26B"),
         ("gemma-4-e2b", "Gemma4-E2B"),
@@ -525,6 +528,29 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         dlg = self._translator_dlg
         if dlg is not None and hasattr(dlg, "show_engine"):
             dlg.show_engine(versions, text, busy)
+
+    def maybe_show_whats_new(self) -> None:
+        if self._working() or not should_show_model_notice(self.cfg):
+            return
+        self.open_whats_new(mark_seen=True)
+
+    def open_whats_new(self, *, mark_seen: bool = True) -> str | None:
+        dlg = WhatsNewDialog(self, self.cfg)
+        accepted = dlg.exec() == QDialog.DialogCode.Accepted
+        if accepted and dlg.chosen_id:
+            self.cfg.provider = "builtin"
+            self.cfg.builtin_model = dlg.chosen_id
+            if mark_seen:
+                self.cfg.seen_release_notice = CURRENT_MODEL_NOTICE
+            self.cfg.save()
+            self._make_engine()
+            self.check_engine()
+            self.toast(tr("Switched translator to {m}.", m=self._builtin_label()), "ok")
+            return dlg.chosen_id
+        if mark_seen:
+            self.cfg.seen_release_notice = CURRENT_MODEL_NOTICE
+            self.cfg.save()
+        return None
 
     def open_translator_settings(self) -> None:
         if self._working():
@@ -1751,8 +1777,12 @@ def main() -> None:
     w.attach_single_instance(server)
     _windows.append(w)
     w.show()
-    if w.cfg.intro:
-        play_intro(w)  # Subloc → S → the logo, then the app (a click skips it; Settings turns it off)
+    intro_anim = play_intro(w) if w.cfg.intro else None  # Subloc → S → the logo, then the app
+    if should_show_model_notice(w.cfg) and os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+        if intro_anim is not None:
+            intro_anim.finished.connect(lambda: QTimer.singleShot(150, w.maybe_show_whats_new))
+        else:
+            QTimer.singleShot(300, w.maybe_show_whats_new)
     args = [Path(a) for a in sys.argv[1:] if Path(a).exists()]
     if args:
         QTimer.singleShot(0, lambda: w.open_paths(args))

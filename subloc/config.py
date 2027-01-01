@@ -25,7 +25,7 @@ class Config:
     provider: str = "builtin"  # "builtin" (Subloc runs llama-server) | "server" (LM Studio, Ollama, any address)
     server_url: str = "http://localhost:1234"
     server_api_key: str = ""
-    builtin_model: str = "gemma-4-e4b"  # translator catalog id (catalog.TRANSLATORS) or a path to a .gguf file
+    builtin_model: str = "subloc-gemma4-e4b"  # translator catalog id (catalog.TRANSLATORS) or a path to a .gguf file
     builtin_ctx: int = 8192
     builtin_device: str = "auto"  # "auto" (GPU if available) | "cpu" (processor only)
     speech_model: str = "tinyasr"
@@ -47,6 +47,7 @@ class Config:
     update_last: float = 0.0
     style: dict | None = None
     migrated_qsettings: bool = False
+    seen_release_notice: str = ""
     extra: dict = field(default_factory=dict)
 
     @classmethod

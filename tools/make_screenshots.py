@@ -116,18 +116,19 @@ def main() -> None:
         lambda cls: Config(
             setup_done=True,
             provider="builtin",
-            builtin_model="gemma-4-e4b",
+            builtin_model="subloc-gemma4-e4b",
             speech_model="tinyasr",
             migrated_qsettings=True,
+            seen_release_notice="subloc-gemma4-e4b-v1",
         )
     )  # don't touch the developer's settings
     A.Config.save = lambda self: None  # type: ignore[method-assign]
     A.migrate_qsettings = lambda cfg: False  # type: ignore[assignment]
     # Show the translator as ready (the real check would depend on whatever runs on this PC).
     A.MainWindow.check_engine = lambda self: (  # type: ignore[method-assign]
-        self.top.set_engine(A.tr("Translator ready · {model}", model="Gemma4-E4B"), True),
+        self.top.set_engine(A.tr("Translator ready · {model}", model="Subloc-Gemma4-E4B"), True),
         self.home.set_models([], None, None),
-        self.home.model.setItemText(0, A.tr("Built-in · {m}", m="Gemma4-E4B")),
+        self.home.model.setItemText(0, A.tr("Built-in · {m}", m="Subloc-Gemma4-E4B")),
         self.home.model.setEnabled(False),
     )
     app = QApplication([])

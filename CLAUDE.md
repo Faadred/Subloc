@@ -48,7 +48,8 @@ All four checks must pass before committing.
   `service` (no-window layer: app settings, jobs, JSON reports; used by `cli` and `mcp_server`) · `busy`
   (one GPU job at a time across window, CLI and agents: OS file lock) · `cli` · `mcp_server` (MCP over stdio,
   protocol hand-written, no extra packages).
-- UI (`subloc/ui`): `models_dialog` (Find more models) · `translator_dialog` (Built-in vs External server,
+- UI (`subloc/ui`): `models_dialog` (Find more models) · `whats_new` (one-time Subloc-Gemma4-E4B upgrade
+  prompt & Q4_K_M/Q6_K switcher) · `translator_dialog` (Built-in vs External server,
   context limits, API key, dialogue context, instructions, advanced temperature/system prompt, engine updates) ·
   `app` (main window: wiring, job, player, export) + its parts `home_ctl` (recent list),
   `library_ctl` (scans, watching), `queue_ctl` (queue, busy lock, power, notifications) · `pages` (Home, Job,
@@ -80,8 +81,10 @@ All four checks must pass before committing.
   multi-window `tinylid` language detection, common packs pre-installed in Setup (~0.24 GB), extra languages
   fetched on demand (~35 MB), and quiet-speech rescue pass (92.4% coverage vs 89.3% before, +0.1% extra on the
   scored film). Whisper (`large-v3`, `medium`, `small`) stays selectable in Home, Settings, and `--quality`.
-- Default built-in translator switched to **Gemma4-E4B** (`HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive`
-  Q4_K_M, pinned rev, shortened display name `Gemma4-E4B`).
+- Default built-in translator switched to **`Subloc-Gemma4-E4B`** (`Faadred/Subloc-Gemma4-E4B`, Apache 2.0,
+  `Q4_K_M` default + `Q6_K` higher-precision catalog option; legacy `"gemma-4-e4b"` HauhauCS entry kept for
+  backward compatibility). Added one-time **`WhatsNewDialog`** (`subloc/ui/whats_new.py`) + `Subloc models…`
+  button in `TranslatorDialog` so existing users on older models can upgrade to Q4_K_M or Q6_K in 1 click.
 - Simplified 4-step Setup (Welcome → Translator → Install → Done); removed the 3-card "Your PC" screen.
 - Settings → **Extra features** collapsible section (collapsed and all **Off** by default: Keep names consistent,
   Speakers and voices, Who is spoken to; voice models download only when asked).
