@@ -170,7 +170,7 @@ def build_prompt_for_batch(batch_spec: dict[str, Any]) -> tuple[list[dict[str, s
     after_cues = _to_cues(after_raw, has_asr=has_asr)
     continues = {int(item["id"]): bool(item.get("continues")) for item in batch_raw}
 
-    who = Who.of(batch_cues)
+    who = Who.of([*before_cues, *batch_cues, *after_cues])
     has_special_kinds = any(c.kind in ("song", "caption") for c in batch_cues)
 
     system = default_system_prompt(
@@ -613,10 +613,11 @@ def main(argv: list[str] | None = None) -> int:
             engine=engine,
         )
     except (RuntimeError, SublocError) as exc:
-        if engine is not None:
-            engine.stop()
         print(f"Error: {exc}", file=sys.stderr)
         return 1
+    finally:
+        if engine is not None:
+            engine.stop()
 
     print("\nDistillation Summary:")
     print(f"  Valid    : {stats['valid']}/{stats['attempted']} ({stats['valid_rate_pct']:.1f}%) -> {stats['out']}")

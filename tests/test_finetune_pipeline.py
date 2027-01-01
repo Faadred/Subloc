@@ -506,3 +506,71 @@ def test_distill_limit_and_download_teacher(tmp_path: Path, monkeypatch: pytest.
     )
     assert stats["attempted"] == 2
     assert stats["valid"] == 2
+
+
+def test_clean_and_dedupe_ratio_cap_preserves_recurring_lines():
+    lines: list[str] = []
+    # 1000-line corpus => 5% ratio cap is 50 repeats.
+    for i in range(1000):
+        if i % 100 == 0:
+            lines.append("Okay, let's go.")  # 10x (< 50): must be KEPT
+        elif i % 15 == 0:
+            lines.append("Boilerplate repeated spam line.")  # 67x (> 50): must be DROPPED
+        else:
+            lines.append(f"Unique spoken dialogue line number {i}.")
+    cleaned = prep.clean_and_dedupe(lines)
+    assert cleaned.count("Okay, let's go.") == 10
+    assert "Boilerplate repeated spam line." not in cleaned
+
+
+def test_stream_gzip_reads_concatenated_multi_member_streams():
+    member1 = gzip.compress(b"First member line one.\nFirst member line two.\n")
+    member2 = gzip.compress(b"Second member line three.\nSecond member line four.\n")
+    payload = member1 + member2
+
+    class _ExactMemberStream(httpx.SyncByteStream):
+        def __iter__(self):
+            # Yield member boundary cleanly across chunks as well.
+            yield member1
+            yield member2
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=_ExactMemberStream()))
+    with httpx.Client(transport=transport) as client:
+        lines, read_bytes = prep.stream_gzip_text_lines(
+            "https://example.test/multi.txt.gz",
+            max_lines=100,
+            max_download_bytes=1024 * 1024,
+            http_client=client,
+        )
+    assert lines == [
+        "First member line one.",
+        "First member line two.",
+        "Second member line three.",
+        "Second member line four.",
+    ]
+    assert read_bytes == len(payload)
+
+
+def test_distill_voices_with_before_and_after_context():
+    batch_spec = {
+        "batch_id": "en-ar-voices-00001",
+        "src_code": "en",
+        "tgt_code": "ar",
+        "source_corpus": "synthetic",
+        "has_asr": False,
+        "before": [
+            {"id": 1, "text": "Did you bring the map?", "speaker": "S1", "gender": "male"},
+        ],
+        "batch": [
+            {"id": 2, "text": "Are you ready to leave?", "speaker": "S1", "gender": "male"},
+            {"id": 3, "text": "Yes, give me one minute.", "speaker": "S2", "gender": "female"},
+        ],
+        "after": [
+            {"id": 4, "text": "The car is waiting outside.", "speaker": "S2", "gender": "female"},
+        ],
+    }
+    messages, schema = distill.build_prompt_for_batch(batch_spec)
+    assert "[S1]" in messages[1]["content"]
+    assert "[S2]" in messages[1]["content"]
+    assert "prefixItems" in schema["properties"]["lines"]
+    assert len(schema["properties"]["lines"]["prefixItems"]) == 2

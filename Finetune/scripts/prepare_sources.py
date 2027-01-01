@@ -201,9 +201,9 @@ def clean_and_dedupe(lines: list[str], *, max_lines: int | None = None) -> list[
         return []
 
     counts = Counter(normalize_for_hash(ln) for ln in cleaned)
-    # Drop boilerplate lines exceeding repeat threshold (zero spam in large or small corpora).
-    ratio_cap = max(MAX_BOILERPLATE_REPEATS, int(len(cleaned) * MAX_BOILERPLATE_RATIO))
-    spam_cap = min(MAX_BOILERPLATE_REPEATS, ratio_cap)
+    # Use the larger of absolute floor (5) and 5% ratio cap so recurring natural lines
+    # survive in large corpora while boilerplate spam is dropped.
+    spam_cap = max(MAX_BOILERPLATE_REPEATS, int(len(cleaned) * MAX_BOILERPLATE_RATIO))
 
     out: list[str] = []
     for ln in cleaned:
@@ -296,25 +296,31 @@ def stream_gzip_text_lines(
                 if not chunk:
                     continue
                 downloaded += len(chunk)
-                try:
-                    data = decompressor.decompress(chunk)
-                except zlib.error:
-                    # Some streams concatenate gzip members; stop cleanly with what we collected.
-                    break
-                if data:
-                    pending += data
-                    parts = pending.split(b"\n")
-                    pending = parts.pop()
-                    for raw_b in parts:
-                        text = raw_b.decode("utf-8", errors="replace")
-                        cleaned = clean_line(text)
-                        if cleaned is not None:
-                            lines.append(cleaned)
-                            if len(lines) >= max_lines:
-                                return clean_and_dedupe(lines, max_lines=max_lines), downloaded
-                if downloaded >= max_download_bytes:
-                    break
-                if decompressor.eof:
+                buf = chunk
+                hit_zlib_error = False
+                while buf:
+                    try:
+                        data = decompressor.decompress(buf)
+                    except zlib.error:
+                        hit_zlib_error = True
+                        break
+                    buf = b""
+                    if data:
+                        pending += data
+                        parts = pending.split(b"\n")
+                        pending = parts.pop()
+                        for raw_b in parts:
+                            text = raw_b.decode("utf-8", errors="replace")
+                            cleaned = clean_line(text)
+                            if cleaned is not None:
+                                lines.append(cleaned)
+                                if len(lines) >= max_lines:
+                                    return clean_and_dedupe(lines, max_lines=max_lines), downloaded
+                    if decompressor.eof:
+                        leftover = decompressor.unused_data
+                        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                        buf = leftover
+                if hit_zlib_error or downloaded >= max_download_bytes:
                     break
             if pending and len(lines) < max_lines:
                 cleaned = clean_line(pending.decode("utf-8", errors="replace"))
