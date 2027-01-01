@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QVBoxLayout,
@@ -94,6 +95,7 @@ class StyleDialog(QDialog):
         left.setSpacing(10)
         self.image = QLabel()
         self.image.setMinimumSize(640, 360)
+        self.image.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.image.setStyleSheet(f"background: #0a0b0d; border-radius: 10px; border: 1px solid {t.LINE};")
         left.addWidget(self.image, 1)
@@ -329,9 +331,12 @@ class StyleDialog(QDialog):
 
     def _rescale_preview(self) -> None:
         if self._last_pix is not None and not self._last_pix.isNull():
+            target = self.image.contentsRect().size()
+            if target.isEmpty():
+                target = self.image.size()
             self.image.setPixmap(
                 self._last_pix.scaled(
-                    self.image.size(),
+                    target,
                     Qt.AspectRatioMode.KeepAspectRatio,
                     Qt.TransformationMode.SmoothTransformation,
                 )

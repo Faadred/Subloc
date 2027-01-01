@@ -376,6 +376,15 @@ class LinesView(QListView):
         self.setMouseTracking(True)
         self.editable = False
         self.clicked.connect(self._on_click)
+        model.modelAboutToBeReset.connect(self._on_model_reset)
+
+    def _on_model_reset(self) -> None:
+        if self.editing_id is None:
+            return
+        i = self.lines.row_of(self.editing_id)
+        self.editing_id = None
+        if i is not None:
+            self.closePersistentEditor(self.lines.index(i))
 
     def _on_click(self, index) -> None:
         row: Row = index.data(Qt.ItemDataRole.UserRole)

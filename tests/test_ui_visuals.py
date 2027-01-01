@@ -8,13 +8,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtCore import QBuffer, QIODevice, QSize, Qt
 from PySide6.QtGui import QFontDatabase, QImage, QKeyEvent
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QSizePolicy, QWidget
 
 from subloc.catalog import DEFAULT_SPEECH
 from subloc.config import Config
 from subloc.style import DEFAULT
 from subloc.ui import i18n, theme
-from subloc.ui.lines import LineEditor, LinesModel, Row
+from subloc.ui.lines import LineEditor, LinesModel, LinesView, Row
 from subloc.ui.setup import SetupWizard
 from subloc.ui.style_dialog import StyleDialog
 from subloc.ui.widgets import StageBox, TopBar
@@ -97,6 +97,33 @@ def test_lines_model_filtering(app):
     # Clear filter restores all rows
     m.set_filter("")
     assert m.rowCount() == 4
+
+
+def test_lines_view_reset_clears_editing_id(app):
+    m = LinesModel()
+    m.set_rows(_sample_rows())
+    view = LinesView(m)
+    view.editable = True
+    view.resize(400, 400)
+    view.show()
+    app.processEvents()
+
+    view.open_editor(20)
+    assert view.editing_id == 20
+
+    # Filtering triggers model reset, which must clear editing_id cleanly
+    m.set_filter("kenobi")
+    assert view.editing_id is None
+
+    # Clearing filter lets the row be re-opened cleanly
+    m.set_filter("")
+    view.open_editor(20)
+    assert view.editing_id == 20
+
+    # Shape-changing set_rows also clears editing_id
+    m.set_rows(_sample_rows()[:2])
+    assert view.editing_id is None
+    view.close()
 
 
 def test_line_editor_layout_and_shortcuts(app):
@@ -204,7 +231,11 @@ def test_style_dialog_writing_system_and_cached_resize(app, monkeypatch):
     dlg_ar.debounce.stop()
     dlg_ar._show_png(dlg_ar.request, _tiny_png())
     assert dlg_ar._last_pix is not None and not dlg_ar._last_pix.isNull()
-    dlg_ar.resize(QSize(1200, 700))
+    assert dlg_ar.image.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Ignored
+    assert dlg_ar.image.sizePolicy().verticalPolicy() == QSizePolicy.Policy.Ignored
+    dlg_ar.resize(QSize(1300, 760))
+    app.processEvents()
+    dlg_ar.resize(QSize(1120, 640))
     app.processEvents()
     assert not dlg_ar.debounce.isActive()
     assert renders == 1
