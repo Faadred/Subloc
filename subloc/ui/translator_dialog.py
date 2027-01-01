@@ -3,6 +3,7 @@
 import contextlib
 import copy
 import inspect
+import math
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -65,6 +66,30 @@ DIALOGUE_LABELS: list[tuple[str, str]] = [
     ("light", "Light (15 lines · 6 before / 2 after)"),
     ("custom", "Custom"),
 ]
+
+
+def _clamp_int(val: object, lo: int, hi: int, default: int) -> int:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        num = float(str(val)) if isinstance(val, str) else float(val)  # type: ignore[arg-type]
+    except (ValueError, TypeError):
+        return default
+    if not math.isfinite(num):
+        return default
+    return max(lo, min(hi, int(num)))
+
+
+def _clamp_float(val: object, lo: float, hi: float, default: float) -> float:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        num = float(str(val)) if isinstance(val, str) else float(val)  # type: ignore[arg-type]
+    except (ValueError, TypeError):
+        return default
+    if not math.isfinite(num):
+        return default
+    return max(lo, min(hi, num))
 
 
 class _Bridge(QObject):
@@ -325,10 +350,10 @@ class TranslatorDialog(QDialog):
         preset_values = {v for v, _ in CTX_PRESETS}
         for value, text in CTX_PRESETS:
             self.ctx_combo.addItem(text, value)
-        cur_ctx = int(getattr(cfg, "builtin_ctx", DEFAULT_CTX) or DEFAULT_CTX)
-        if cur_ctx > 0 and cur_ctx not in preset_values:
+        cur_ctx = _clamp_int(getattr(cfg, "builtin_ctx", DEFAULT_CTX), 2048, 65536, DEFAULT_CTX)
+        if cur_ctx not in preset_values:
             self.ctx_combo.addItem(tr("{n} tokens (custom)", n=f"{cur_ctx:,}"), cur_ctx)
-        _select_data(self.ctx_combo, cur_ctx if cur_ctx > 0 else DEFAULT_CTX)
+        _select_data(self.ctx_combo, cur_ctx)
         self.ctx_combo.currentIndexChanged.connect(lambda *_: self._update_ctx_hint())
         ctx_col.addWidget(self.ctx_combo)
         self.ctx_total_hint = label("", "muted")
@@ -339,7 +364,7 @@ class TranslatorDialog(QDialog):
         _add_form_row(form, "Context limit per request", ctx_wrap)
 
         # Parallel requests
-        par_val = max(1, min(4, int(cfg.parallel or DEFAULT_PARALLEL)))
+        par_val = _clamp_int(cfg.parallel, 1, 4, DEFAULT_PARALLEL)
         self.builtin_parallel = _parallel_combo()
         _select_data(self.builtin_parallel, par_val)
         self.builtin_parallel.currentIndexChanged.connect(lambda *_: self._sync_parallel(self.builtin_parallel))
@@ -420,7 +445,7 @@ class TranslatorDialog(QDialog):
         _add_form_row(form, "API key (optional)", key_wrap)
 
         # Parallel requests (synced with built-in)
-        par_val = max(1, min(4, int(cfg.parallel or DEFAULT_PARALLEL)))
+        par_val = _clamp_int(cfg.parallel, 1, 4, DEFAULT_PARALLEL)
         self.server_parallel = _parallel_combo()
         _select_data(self.server_parallel, par_val)
         self.server_parallel.currentIndexChanged.connect(lambda *_: self._sync_parallel(self.server_parallel))
@@ -464,9 +489,9 @@ class TranslatorDialog(QDialog):
         self.after_spin = QSpinBox()
         self.after_spin.setRange(0, 15)
 
-        cur_batch = max(5, min(60, int(getattr(cfg, "batch_size", DEFAULT_BATCH) or DEFAULT_BATCH)))
-        cur_before = max(0, min(30, int(getattr(cfg, "context_before", DEFAULT_BEFORE))))
-        cur_after = max(0, min(15, int(getattr(cfg, "context_after", DEFAULT_AFTER))))
+        cur_batch = _clamp_int(getattr(cfg, "batch_size", DEFAULT_BATCH), 5, 60, DEFAULT_BATCH)
+        cur_before = _clamp_int(getattr(cfg, "context_before", DEFAULT_BEFORE), 0, 30, DEFAULT_BEFORE)
+        cur_after = _clamp_int(getattr(cfg, "context_after", DEFAULT_AFTER), 0, 15, DEFAULT_AFTER)
         self.batch_spin.setValue(cur_batch)
         self.before_spin.setValue(cur_before)
         self.after_spin.setValue(cur_after)
@@ -536,8 +561,8 @@ class TranslatorDialog(QDialog):
         self.temp_spin.setRange(0.0, 1.0)
         self.temp_spin.setSingleStep(0.05)
         self.temp_spin.setDecimals(2)
-        cur_temp = float(getattr(cfg, "temperature", DEFAULT_TEMP))
-        self.temp_spin.setValue(max(0.0, min(1.0, cur_temp)))
+        cur_temp = _clamp_float(getattr(cfg, "temperature", DEFAULT_TEMP), 0.0, 1.0, DEFAULT_TEMP)
+        self.temp_spin.setValue(cur_temp)
         temp_hint = label("Lower is more literal (default 0.30).", "faint")
         temp_hint.setWordWrap(True)
         t_row.addWidget(self.temp_spin)
@@ -663,6 +688,8 @@ class TranslatorDialog(QDialog):
                     ok, msg = False, tr("Connected, but the server has no models.")
             except Exception as e:
                 ok, msg = False, str(e) or type(e).__name__
+            if api_key:
+                msg = msg.replace(api_key, "***")
             with contextlib.suppress(RuntimeError):
                 bridge.test_done.emit(req, ok, msg)
 
@@ -718,8 +745,8 @@ class TranslatorDialog(QDialog):
         out = copy.deepcopy(self._cfg_src)
         out.provider = self._provider
         out.builtin_model = str(self.model_combo.currentData() or "")
-        out.server_url = url
-        out.parallel = max(1, min(4, int(self.builtin_parallel.currentData() or DEFAULT_PARALLEL)))
+        out.server_url = url if self._provider == "server" else (url or str(self._cfg_src.server_url or ""))
+        out.parallel = _clamp_int(self.builtin_parallel.currentData(), 1, 4, DEFAULT_PARALLEL)
 
         prompt_text = self.prompt_edit.toPlainText().strip()
         override = "" if (not prompt_text or prompt_text == self._default_prompt.strip()) else prompt_text

@@ -16,6 +16,7 @@ from subloc.ui.translator_dialog import (
     DEFAULT_BATCH,
     DEFAULT_BEFORE,
     DEFAULT_CTX,
+    DEFAULT_PARALLEL,
     DEFAULT_TEMP,
     TranslatorDialog,
     _default_system_prompt,
@@ -234,6 +235,77 @@ def test_closed_guard_ignores_late_test_result(qapp):
     assert dlg._closed is True
     dlg._on_test_result(1, True, "Should be ignored")
     assert not dlg.test_banner.isVisible()
+
+
+def test_corrupt_and_none_config_fields_clamped_safely(qapp):
+    cfg = Config(provider="builtin", parallel="bad")  # type: ignore[arg-type]
+    cfg.builtin_ctx = 100  # type: ignore[attr-defined]
+    cfg.batch_size = None  # type: ignore[attr-defined]
+    cfg.context_before = "oops"  # type: ignore[attr-defined]
+    cfg.context_after = True  # type: ignore[attr-defined]
+    cfg.temperature = float("nan")  # type: ignore[attr-defined]
+    dlg = TranslatorDialog(None, cfg, target_lang="ar")
+    assert dlg.ctx_combo.currentData() == 2048
+    assert dlg.builtin_parallel.currentData() == DEFAULT_PARALLEL
+    assert dlg.batch_spin.value() == DEFAULT_BATCH
+    assert dlg.before_spin.value() == DEFAULT_BEFORE
+    assert dlg.after_spin.value() == DEFAULT_AFTER
+    assert dlg.temp_spin.value() == DEFAULT_TEMP
+    dlg.close()
+
+    cfg2 = Config(provider="builtin")
+    cfg2.builtin_ctx = "not-a-number"  # type: ignore[attr-defined]
+    cfg2.temperature = float("inf")  # type: ignore[attr-defined]
+    cfg2.batch_size = 999  # type: ignore[attr-defined]
+    cfg2.context_before = -5  # type: ignore[attr-defined]
+    cfg2.context_after = 99  # type: ignore[attr-defined]
+    dlg2 = TranslatorDialog(None, cfg2, target_lang="ar")
+    assert dlg2.ctx_combo.currentData() == DEFAULT_CTX
+    assert dlg2.temp_spin.value() == DEFAULT_TEMP
+    assert dlg2.batch_spin.value() == 60
+    assert dlg2.before_spin.value() == 0
+    assert dlg2.after_spin.value() == 15
+    dlg2.close()
+
+
+def test_connection_test_scrubs_api_key_from_errors(qapp, monkeypatch):
+    import time
+
+    from subloc.ui import translator_dialog as td
+
+    secret = "sk-super-secret-token-123"
+
+    class _FakeClient:
+        def list_models(self):
+            raise RuntimeError(f"auth failed for {secret}")
+
+    monkeypatch.setattr(td, "_make_lmstudio", lambda url, key: _FakeClient())
+    cfg = Config(provider="server", server_url="http://127.0.0.1:1234")
+    cfg.server_api_key = secret  # type: ignore[attr-defined]
+    dlg = TranslatorDialog(None, cfg)
+    emitted: list[tuple[int, bool, str]] = []
+    dlg._bridge.test_done.connect(lambda req, ok, msg: emitted.append((req, ok, msg)))
+    dlg._test_connection()
+    deadline = time.monotonic() + 3.0
+    while not emitted and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert emitted
+    _, ok, msg = emitted[0]
+    assert ok is False
+    assert secret not in msg
+    assert "***" in msg
+    assert secret not in dlg.test_banner.text.text()
+    assert "***" in dlg.test_banner.text.text()
+    dlg.close()
+
+
+def test_saving_builtin_with_empty_url_preserves_existing_server_url(qapp):
+    cfg = Config(provider="builtin", server_url="http://saved.local:1234")
+    dlg = TranslatorDialog(None, cfg)
+    dlg.url_edit.setText("   ")
+    dlg._save()
+    assert dlg.result_cfg.server_url == "http://saved.local:1234"
 
 
 @pytest.mark.parametrize(
