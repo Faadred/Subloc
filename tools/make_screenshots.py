@@ -110,23 +110,64 @@ def main() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="subloc-shots-"))
     video = make_demo(tmp)
     make_recent(tmp, video)
-    A.Config.load = classmethod(lambda cls: Config(setup_done=True))  # don't touch the developer's settings
+    A.Config.load = classmethod(
+        lambda cls: Config(
+            setup_done=True,
+            provider="builtin",
+            builtin_model="gemma-4-e4b",
+            speech_model="tinyasr",
+            migrated_qsettings=True,
+        )
+    )  # don't touch the developer's settings
+    A.Config.save = lambda self: None  # type: ignore[method-assign]
+    A.migrate_qsettings = lambda cfg: False  # type: ignore[assignment]
     # Show the translator as ready (the real check would depend on whatever runs on this PC).
-    A.MainWindow.check_engine = lambda self: self.top.set_engine(  # type: ignore[method-assign]
-        A.tr("Translator ready · {model}", model="Gemma4-E4B"), True
+    A.MainWindow.check_engine = lambda self: (  # type: ignore[method-assign]
+        self.top.set_engine(A.tr("Translator ready · {model}", model="Gemma4-E4B"), True),
+        self.home.set_models([], None, None),
+        self.home.model.setItemText(0, A.tr("Built-in · {m}", m="Gemma4-E4B")),
+        self.home.model.setEnabled(False),
     )
     app = QApplication([])
     app.setStyle("Fusion")
     state: dict = {}
-    steps: list = []
+    steps: list[tuple[int, object]] = []
 
-    def at(ms: int, fn) -> None:
+    def step(ms: int, fn) -> None:
         steps.append((ms, fn))
+
+    def wait_frame(fn, tries: int = 50):
+        def check() -> None:
+            w = state.get("w")
+            pix = w.jobp.preview.pix if w is not None else None
+            if (pix is not None and not pix.isNull()) or tries <= 0:
+                QTimer.singleShot(250, fn)
+            else:
+                QTimer.singleShot(100, wait_frame(fn, tries - 1))
+
+        return check
+
+    def run_next() -> None:
+        if not steps:
+            app.quit()
+            return
+        delay, fn = steps.pop(0)
+
+        def go() -> None:
+            fn()  # type: ignore[operator]
+            app.processEvents()
+            if getattr(fn, "_wait_frame", False):
+                wait_frame(run_next)()
+            else:
+                run_next()
+
+        QTimer.singleShot(delay, go)
 
     def shot(name: str, widget=None):
         def f():
+            target = widget() if callable(widget) else (widget or state["w"])
             app.processEvents()
-            (widget or state["w"]).grab().save(str(OUT / f"{name}.png"))
+            target.grab().save(str(OUT / f"{name}.png"))
             print("saved", name)
 
         return f
@@ -138,6 +179,7 @@ def main() -> None:
             A.apply_language(app, lang)
             w = A.MainWindow()
             w.resize(1320, 820)
+            w.show_page("home")
             w.show()
             state["w"] = w
 
@@ -148,6 +190,7 @@ def main() -> None:
         w.open_video(video)
         j = w.jobp
         j.player.shutdown()  # its position updates would move the highlighted line
+        j.preview.set_frame(None)
         j.display.setCurrentWidget(j.preview)
         j.set_state("working")
         j.stages.reset(reading_subtitles=True)
@@ -157,10 +200,13 @@ def main() -> None:
         w._on_cues(partial)
         w._set_now(partial[17])
 
+    working._wait_frame = True  # type: ignore[attr-defined]
+
     def review():
         w = state["w"]
         w.job = None
         w.jobp.player.shutdown()
+        w.jobp.preview.set_frame(None)
         proj = w._load_project()
         w.cues = proj.cues
         w._show_cues(proj.cues)
@@ -169,6 +215,8 @@ def main() -> None:
         w.jobp.display.setCurrentWidget(w.jobp.preview)  # the player surface can't be captured; show a frame
         w._set_now(proj.cues[6])
         w.jobp.view.open_editor(7)
+
+    review._wait_frame = True  # type: ignore[attr-defined]
 
     def style():
         d = StyleDialog(state["w"], PRESETS["Boxed"], video, 480.0, LINES[3][1], 37.0, "ar")
@@ -182,26 +230,22 @@ def main() -> None:
         s._go(1)
         state["s"] = s
 
-    at(300, window("en"))
-    at(1500, shot("home"))
-    at(200, working)
-    at(2500, shot("working"))
-    at(200, review)
-    at(2500, shot("review"))
-    at(200, style)
-    at(2500, lambda: shot("style", state["d"])())
-    at(200, setup)
-    at(3500, lambda: shot("setup", state["s"])())
-    at(200, lambda: state["s"].close())
-    at(200, window("ar"))
-    at(1500, shot("home-ar"))
-    at(200, working)
-    at(2500, shot("working-ar"))
-    at(300, app.quit)
-    t = 0
-    for ms, fn in steps:
-        t += ms
-        QTimer.singleShot(t, fn)
+    step(300, window("en"))
+    step(1200, shot("home"))
+    step(200, working)
+    step(400, shot("working"))
+    step(200, review)
+    step(400, shot("review"))
+    step(200, style)
+    step(2500, shot("style", lambda: state["d"]))
+    step(200, setup)
+    step(3500, shot("setup", lambda: state["s"]))
+    step(200, lambda: state["s"].close())
+    step(200, window("ar"))
+    step(1200, shot("home-ar"))
+    step(200, working)
+    step(400, shot("working-ar"))
+    run_next()
     app.exec()
 
 

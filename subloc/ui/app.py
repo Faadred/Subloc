@@ -4,6 +4,7 @@ back through Qt signals (queued onto the UI thread)."""
 import bisect
 import contextlib
 import ctypes
+import inspect
 import json
 import os
 import shutil
@@ -13,8 +14,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QFileSystemWatcher, QObject, QSettings, QStandardPaths, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QFileSystemWatcher, QObject, QStandardPaths, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QKeySequence, QPixmap, QShortcut
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -35,7 +37,7 @@ from ..batch import Item, find_videos, load_queue, save_queue
 from ..burn import burn
 from ..busy import BusyLock
 from ..catalog import TRANSLATORS
-from ..config import Config
+from ..config import Config, migrate_qsettings
 from ..engine import BuiltinEngine
 from ..errors import SublocError
 from ..glossary import Glossary
@@ -128,6 +130,22 @@ class Bus(QObject):
     voices = Signal(float, str)  # speaker models download: fraction, error ("" = fine; fraction 1 = done)
 
 
+def shift_cues(cues: list[Cue], delta: float) -> list[Cue]:
+    """Offset every cue's start/end by delta seconds, clamped >= 0.0 with end >= start + 0.1."""
+    out: list[Cue] = []
+    for c in cues:
+        start = max(0.0, c.start + delta)
+        end = max(start + 0.1, c.end + delta)
+        out.append(Cue(**{**c.__dict__, "start": start, "end": end}))
+    return out
+
+
+def _single_instance_key() -> str | None:
+    if os.environ.get("SUBLOC_DATA") or os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+        return None
+    return f"Subloc-{os.environ.get('USERNAME', 'user')}"
+
+
 def _rows(cues: list[Cue]) -> list[Row]:
     return [Row(c.id, c.start, c.end, c.text, c.translation, c.kind, c.speaker, c.gender, c.to) for c in cues]
 
@@ -138,12 +156,15 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         self.setWindowTitle("Subloc")
         self.resize(1320, 820)
         self.setMinimumSize(1040, 680)
-        self.settings = QSettings("Subloc", "Subloc")
+        self.cfg = Config.load()
+        migrate_qsettings(self.cfg)
         self.bus = Bus()
         self.video: Path | None = None
         self.info: MediaInfo | None = None
         self._force_retranscribe = False
         self._restoring = False
+        self._retranslating = False
+        self._instance_server: QLocalServer | None = None
         self.job: threading.Thread | None = None
         self.cancel = threading.Event()
         self.cues: list[Cue] = []
@@ -162,7 +183,6 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         self.queue_job: threading.Thread | None = None
         self.queue_cancel = threading.Event()
         self.sub_style = self._load_style()  # not .style: that would hide QWidget.style()
-        self.cfg = Config.load()
         self.engine: BuiltinEngine | None = None
         self.recent = recent.load()
         self._thumb_tried: set[str] = set()
@@ -181,6 +201,8 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         lay.setSpacing(0)
         self.top = TopBar()
         self.top.navigate.connect(self.show_page)
+        if hasattr(self.top, "open_job"):
+            self.top.open_job.connect(self._open_active_job)  # type: ignore[attr-defined]
         lay.addWidget(self.top)
         self.stack = QStackedWidget()
         self.home, self.jobp, self.queuep, self.settingsp = HomePage(), JobPage(), QueuePage(), SettingsPage()
@@ -247,12 +269,15 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         self.home.open_recent.connect(self.open_recent)
         self.home.reveal_recent.connect(lambda v: reveal(Path(v)))
         self.home.remove_recent.connect(self.forget_recent)
-        for c in (self.home.src, self.home.tgt, self.home.model):
+        self.home.src.currentIndexChanged.connect(self._on_src_changed)
+        for c in (self.home.tgt, self.home.model):
             c.currentIndexChanged.connect(self._save)
         self.home.speech.currentIndexChanged.connect(lambda *_: self._speech_changed(from_home=True))
         j = self.jobp
+        j.back.connect(lambda: self.show_page("home"))
         j.start.connect(lambda: self.start_job())
         j.redo.connect(self.redo_job)
+        j.shift_timing.connect(self.shift_timing)
         j.stop.connect(self.stop_job)
         j.play.connect(self.toggle_play)
         j.open_external.connect(self.open_external)
@@ -328,26 +353,58 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         self._seen[name] = t
         return changed
 
+    def _set_active_pill(self, title: str | None, badge: str = "") -> None:
+        if hasattr(self.top, "set_active_video"):
+            self.top.set_active_video(title, badge)  # type: ignore[attr-defined]
+
+    def _select_job_tab(self) -> None:
+        self.top.select("job" if "job" in self.top.buttons else "home")
+
+    def _open_active_job(self) -> None:
+        if self.video is not None:
+            self.stack.setCurrentWidget(self.jobp)
+            self._select_job_tab()
+
     # ---------------------------------------------------------------- settings
 
     def _restore(self) -> None:
         self._restoring = True
         try:
-            s = self.settings
-            select_data(self.home.src, s.value("source"))
-            select_data(self.home.tgt, s.value("target", "ar"))
-            select_data(self.home.speech, s.value("speech", self.cfg.speech_model))
-            select_data(self.settingsp.speech, s.value("speech", self.cfg.speech_model))
-            select_data(self.settingsp.parallel, s.value("parallel", 2))
-            select_data(self.settingsp.glossary, str(s.value("glossary", "false")).lower() == "true")
-            select_data(self.settingsp.intro, "off" if str(s.value("intro", "true")).lower() == "false" else "on")
-            select_data(self.settingsp.update_check, str(s.value("update_check", "manual")))
-            select_data(self.settingsp.voices, str(s.value("voices", "false")).lower() == "true")
-            select_data(self.settingsp.scene_pass, str(s.value("scene_pass", "false")).lower() == "true")
+            c = self.cfg
+            select_data(self.home.src, c.source)
+            select_data(self.home.tgt, c.target or "ar")
+            select_data(self.home.speech, c.speech_model)
+            select_data(self.settingsp.speech, c.speech_model)
+            select_data(self.settingsp.parallel, max(1, min(4, int(c.parallel or 2))))
+            select_data(self.settingsp.glossary, bool(c.glossary))
+            select_data(self.settingsp.intro, "on" if c.intro else "off")
+            select_data(
+                self.settingsp.update_check, c.update_check if c.update_check in ("manual", "daily") else "manual"
+            )
+            select_data(self.settingsp.voices, bool(c.voices))
+            select_data(self.settingsp.scene_pass, bool(c.scene_pass))
             self._show_voices()
             self._show_style_name()
         finally:
             self._restoring = False
+
+    def _on_src_changed(self, *_) -> None:
+        self._save()
+        self._maybe_hint_whisper()
+
+    def _switch_to_whisper(self) -> None:
+        select_data(self.home.speech, "large-v3")
+
+    def _maybe_hint_whisper(self) -> None:
+        if self._restoring:
+            return
+        if self.home.src.currentData() in ("tl", "mixed") and self.home.speech.currentData() == "tinyasr":
+            self.toast(
+                tr("TinyASR doesn't support this language option — switch Speech to Whisper."),
+                "warning",
+                action=(tr("Switch to Whisper"), self._switch_to_whisper),
+                secs=8,
+            )
 
     def _speech_changed(self, from_home: bool) -> None:
         if self._restoring:
@@ -358,31 +415,42 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         dst.blockSignals(True)
         select_data(dst, sid)
         dst.blockSignals(False)
-        if sid and self.cfg.speech_model != sid:
-            self.cfg.speech_model = sid
-            self.cfg.save()
         self._save()
+        if from_home:
+            self._maybe_hint_whisper()
 
     def _save(self, *_) -> None:
         if self._restoring:
             return
-        s = self.settings
-        s.setValue("source", self.home.src.currentData())
-        s.setValue("target", self.home.tgt.currentData())
-        s.setValue("speech", self.home.speech.currentData())
-        s.setValue("model", self.home.model.currentData())
-        s.setValue("parallel", self.settingsp.parallel.currentData())
-        s.setValue("glossary", "true" if self.settingsp.glossary.currentData() else "false")
-        s.setValue("intro", "false" if self.settingsp.intro.currentData() == "off" else "true")
-        s.setValue("update_check", self.settingsp.update_check.currentData())
-        s.setValue("voices", "true" if self.settingsp.voices.currentData() else "false")
-        s.setValue("scene_pass", "true" if self.settingsp.scene_pass.currentData() else "false")
+        c = self.cfg
+        old_parallel = c.parallel
+        c.source = self.home.src.currentData()
+        c.target = self.home.tgt.currentData() or "ar"
+        if sid := self.home.speech.currentData():
+            c.speech_model = str(sid)
+        if self.engine is None:
+            c.llm_model = self.home.model.currentData()
+        c.parallel = max(1, min(4, int(self.settingsp.parallel.currentData() or 2)))
+        c.glossary = bool(self.settingsp.glossary.currentData())
+        c.intro = self.settingsp.intro.currentData() != "off"
+        c.update_check = str(self.settingsp.update_check.currentData() or "manual")
+        c.voices = bool(self.settingsp.voices.currentData())
+        c.scene_pass = bool(self.settingsp.scene_pass.currentData())
+        c.save()
+        if (
+            c.parallel != old_parallel
+            and self.engine is not None
+            and self.job is None
+            and self.queue_job is None
+            and not self._retranslating
+        ):
+            self._make_engine()
 
     def _load_style(self) -> SubStyle:
-        raw = self.settings.value("style")
+        raw = self.cfg.style
         try:
-            return SubStyle.from_dict(json.loads(str(raw))) if raw else DEFAULT
-        except (ValueError, TypeError):
+            return SubStyle.from_dict(raw) if isinstance(raw, dict) else DEFAULT
+        except (ValueError, TypeError, KeyError):
             return DEFAULT
 
     def _show_style_name(self) -> None:
@@ -414,7 +482,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         self.engine = None
         path = self.cfg.builtin_model_path() if self.cfg.provider == "builtin" else None
         if path is not None:
-            self.engine = BuiltinEngine(path, parallel=int(str(self.settings.value("parallel", 2) or 2)))
+            self.engine = BuiltinEngine(path, parallel=max(1, min(4, int(self.cfg.parallel or 2))))
         self._show_translator_info()
 
     def _builtin_label(self) -> str:
@@ -451,7 +519,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
 
     def _on_engine(self, st: dict) -> None:
         if not st["ok"]:
-            self.top.set_engine(tr("LM Studio isn't running — start its server"), False)
+            self.top.set_engine(tr("Translator server isn't running — start its server"), False)
             return
         models = st["models"]
         loaded = next((m for m in models if m.loaded), None)
@@ -459,7 +527,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         self.top.set_engine(
             tr("Translator ready · {model}", model=loaded_name)
             if loaded_name
-            else tr("LM Studio is on — load a model"),
+            else tr("Translator server is on — load a model"),
             bool(loaded),
         )
         items = [
@@ -467,7 +535,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
             for m in models
         ]
         if [self.home.model.itemData(i) for i in range(1, self.home.model.count())] != [m.id for m in models]:
-            self.home.set_models(items, loaded_name, self.settings.value("model"))
+            self.home.set_models(items, loaded_name, self.cfg.llm_model)
 
     # ---------------------------------------------------------------- opening files
 
@@ -526,6 +594,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         self._source_changed()
 
         # Earlier work on this video?
+        j.reset_filter()
         self.cues = []
         proj = self._load_project()
         target = self.home.tgt.currentData()
@@ -535,10 +604,12 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
             self._done_view(proj)
         else:
             self.jobp.lines.set_rows(_rows(proj.cues) if proj else [])
+            j.update_filter_ui()
             self._update_timeline()
             j.set_state("ready")
+        self._set_active_pill(video.name)
         self.stack.setCurrentWidget(j)
-        self.top.select("home")
+        self._select_job_tab()
         self.preview_at(min(info.duration * 0.1, 60.0))
 
     def _load_project(self) -> Project | None:
@@ -666,9 +737,13 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         elif name == "transcribe":
             st.set("audio", "done", tr("Read"))
             st.set("transcribe", "now", f"{frac:.0%}" if frac else tr("Starting…"))
+            if self.video and frac:
+                self._set_active_pill(self.video.name, f"{frac:.0%}")
         elif name == "voices":  # after listening: shown in the Listening box
             st.set("audio", "done", tr("Read"))
             st.set("transcribe", "now", tr("Voices {n}", n=f"{frac:.0%}") if frac else tr("Speakers…"))
+            if self.video and frac:
+                self._set_active_pill(self.video.name, f"{frac:.0%}")
         elif name == "listeners":  # before translating: shown in the Translating box
             for k, v in (("audio", tr("Read")), ("transcribe", tr("{n} lines", n=len(self.cues)))):
                 if st.boxes[k].state != "done":
@@ -676,6 +751,8 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
             if st.boxes["names"].state != "done":
                 st.set("names", "done", tr("Skipped"))
             st.set("translate", "now", tr("Scenes {n}", n=f"{frac:.0%}"))
+            if self.video and frac:
+                self._set_active_pill(self.video.name, f"{frac:.0%}")
         elif name == "names":
             st.set("audio", "done", tr("Read"))
             if self.jobp.stages.boxes["transcribe"].state != "done":
@@ -689,6 +766,8 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
             if st.boxes["names"].state != "done":
                 st.set("names", "done", tr("Skipped") if frac else "—")
             st.set("translate", "now", f"{frac:.0%}")
+            if self.video and frac:
+                self._set_active_pill(self.video.name, f"{frac:.0%}")
             if frac > 0.03:
                 left = (time.time() - self.started) / frac * (1 - frac)
                 self.jobp.eta.setText(tr("about {n} min left", n=max(1, round(left / 60))))
@@ -712,6 +791,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         j.lines.rtl = target in RTL
         j.mode.set_text("translation", tr(LANGS.get(target, target)))  # Both · Original · <the language>
         j.lines.set_rows(_rows(cues))
+        j.update_filter_ui()
         j.count.setText(str(len(cues)))
         self._update_timeline()
 
@@ -727,6 +807,8 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         self.job = None
         self._update_awake()
         self.home.set_live(None)
+        if self.video:
+            self._set_active_pill(self.video.name, "")
         self._show_recent()  # the project file changed: new status on its row
         if self.video:
             self._library_video_done(self.video)
@@ -743,9 +825,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         took = time.time() - self.started
         self.jobp.meta.setText(tr("Done in {m} min · {n} lines", m=max(1, round(took / 60)), n=len(self.cues)))
 
-    def _done_view(self, proj: Project) -> None:
-        j = self.jobp
-        j.stages.set("translate", "done", tr("Done"))
+    def _refresh_names(self, proj: Project) -> list[tuple[str, str]]:
         names = []
         if self.video:
             g = Glossary.load(glossary_path(self.video), proj.target_language or "ar")
@@ -757,8 +837,16 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
                 if key not in seen:
                     seen.add(key)
                     names.append((key, tgt))
-        j.set_names(names[:60])
+        self.jobp.set_names(names[:60])
+        self.jobp.names.setVisible(self.jobp.view.editable and bool(names))
+        return names
+
+    def _done_view(self, proj: Project) -> None:
+        j = self.jobp
+        j.stages.set("translate", "done", tr("Done"))
+        names = self._refresh_names(proj)
         j.set_state("done")
+        j.names.setVisible(bool(names))
         first = next((c for c in proj.cues if c.translation), None)
         self._show_player(first.start if first else 0.0)
         if proj.meta.get("audio_missing", 0) >= 0.02:
@@ -844,8 +932,11 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
             self._set_now(c)
 
     def retranslate(self, ids: list[int], listener: str | None = None) -> None:
-        if self.video is None or self.job is not None:
+        if self.video is None or self.job is not None or self.queue_job is not None or self._retranslating:
             return
+        if not self._take_gpu(self.video.name):
+            return
+        self._retranslating = True
         video, opt = self.video, self.options()
         self.jobp.eta.setText(
             tr("Translating again…") if len(ids) == 1 else tr("Translating {n} lines again…", n=len(ids))
@@ -861,6 +952,9 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def _on_line_done(self, err: str) -> None:
+        self._retranslating = False
+        if self.job is None and self.queue_job is None:
+            self.busy.release()
         self.jobp.eta.setText("")
         if err:
             QMessageBox.warning(self, tr("Couldn't translate"), err)
@@ -872,6 +966,35 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
             self._show_cues(proj.cues)
             if editing:
                 self.jobp.view.open_editor(editing)
+
+    def shift_timing(self) -> None:
+        if self.video is None or self.job is not None:
+            return
+        proj = self._load_project()
+        if not proj or not proj.cues:
+            return
+        delta, ok = QInputDialog.getDouble(
+            self,
+            tr("Shift subtitle timing"),
+            tr("Move all subtitles earlier (negative) or later (positive), in seconds:"),
+            0.0,
+            -300.0,
+            300.0,
+            2,
+            Qt.WindowType.Dialog,
+            step=0.5,
+        )
+        if not ok or delta == 0.0:
+            return
+        proj.cues = shift_cues(proj.cues, delta)
+        proj.save(project_path(self.video))
+        target = proj.target_language or self.home.tgt.currentData() or "ar"
+        write_outputs(self.video, proj, target, None if self.sub_style == DEFAULT else self.sub_style)
+        self.cues = proj.cues
+        self._show_cues(proj.cues)
+        if self.jobp.display.currentWidget() is self.jobp.player:
+            self._refresh_player_subs()
+        self.toast(tr("Shifted subtitles by {s} s", s=f"{delta:+.2f}"), "ok")
 
     def edit_name(self, source: str) -> None:
         if self.video is None:
@@ -896,10 +1019,12 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         forms = [f.lower() for f in term.forms()]
         ids = [c.id for c in self.cues if any(f in c.text.lower() for f in forms)]
         question = tr("Translate the {n} lines with this name again so they use “{name}”?", n=len(ids), name=new)
+        proj = self._load_project()
         if ids and QMessageBox.question(self, tr("Update lines"), question) == QMessageBox.StandardButton.Yes:
             self.retranslate(ids)
-        proj = self._load_project()
-        if proj:
+            if proj:
+                self._refresh_names(proj)
+        elif proj:
             self._done_view(proj)
 
     def open_external(self) -> None:
@@ -980,8 +1105,11 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         self.libp.search.selectAll()
 
     def _key_back(self) -> None:
-        if self.stack.currentWidget() is self.jobp and self.jobp.view.editing_id is None:
-            self.show_page("home")
+        if self.stack.currentWidget() is self.jobp:
+            if self.jobp.view.editing_id is not None:
+                self.jobp.view.close_editor()
+            else:
+                self.show_page("home")
 
     def show_shortcuts(self) -> None:
         ShortcutsDialog(self).exec()
@@ -1024,7 +1152,8 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
     def check_updates(self, quiet: bool = False) -> None:
         """Ask GitHub for the newest release. `quiet` (the daily check): say something only if there is one."""
         bus = self.bus
-        self.settings.setValue("update_last", time.time())
+        self.cfg.update_last = time.time()
+        self.cfg.save()
 
         def work() -> None:
             try:
@@ -1040,8 +1169,8 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         if self.settingsp.update_check.currentData() != "daily":
             return
         try:
-            last = float(str(self.settings.value("update_last", 0) or 0))
-        except ValueError:
+            last = float(self.cfg.update_last or 0.0)
+        except (ValueError, TypeError):
             last = 0.0
         if time.time() - last > 20 * 3600:
             self.check_updates(quiet=True)
@@ -1277,6 +1406,9 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
 
     def _play_from(self, cue_id: int) -> None:
         c = next((c for c in self.cues if c.id == cue_id), None)
+        if c and self._show_player(max(0.0, c.start - 0.1)):
+            self.jobp.player.play()
+            return
         player = shutil.which("vlc") or next((str(p) for p in VLC_PATHS if p.exists()), None)
         if c and player and self.video:
             proc.popen([player, f"--start-time={max(0.0, c.start - 1):.1f}", str(self.video)])
@@ -1297,7 +1429,8 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         if dlg.exec() != StyleDialog.DialogCode.Accepted:
             return
         self.sub_style = dlg.chosen
-        self.settings.setValue("style", json.dumps(self.sub_style.to_dict()))
+        self.cfg.style = self.sub_style.to_dict()
+        self.cfg.save()
         self._show_style_name()
         if self.jobp.display.currentWidget() is self.jobp.player:
             self._refresh_player_subs()
@@ -1339,10 +1472,23 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         cancel = threading.Event()
         dlg.canceled.connect(cancel.set)
         bus, video, cues, style = self.bus, self.video, list(proj.cues), self.sub_style
+        audio_track = int(proj.meta.get("source", {}).get("audio", 0) or 0)
 
         def work() -> None:
             try:
-                burn(video, cues, style, target, Path(dest), lambda f: bus.burn_progress.emit(f), cancel)
+                if "audio_track" in inspect.signature(burn).parameters:
+                    burn(
+                        video,
+                        cues,
+                        style,
+                        target,
+                        Path(dest),
+                        lambda f: bus.burn_progress.emit(f),
+                        cancel,
+                        audio_track=audio_track,
+                    )  # type: ignore[call-arg]
+                else:
+                    burn(video, cues, style, target, Path(dest), lambda f: bus.burn_progress.emit(f), cancel)
                 bus.burn_done.emit(dest, "")
             except Exception as e:
                 bus.burn_done.emit(dest, str(e) or type(e).__name__)
@@ -1385,8 +1531,33 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
             box.blockSignals(True)
             select_data(box, self.cfg.speech_model)
             box.blockSignals(False)
-        self.settings.setValue("speech", self.cfg.speech_model)
         self.check_engine()
+
+    def attach_single_instance(self, server: QLocalServer | None) -> None:
+        self._instance_server = server
+        if server is not None:
+            server.newConnection.connect(self._on_second_instance)
+
+    def _on_second_instance(self) -> None:
+        server = self._instance_server
+        if server is None:
+            return
+        while server.hasPendingConnections():
+            sock = server.nextPendingConnection()
+            if sock is None:
+                continue
+            sock.waitForReadyRead(300)
+            raw = bytes(sock.readAll().data()).decode("utf-8", errors="ignore")
+            sock.disconnectFromServer()
+            sock.deleteLater()
+            paths: list[Path] = []
+            with contextlib.suppress(ValueError, TypeError):
+                items = json.loads(raw) if raw else []
+                if isinstance(items, list):
+                    paths = [Path(p) for p in items if isinstance(p, str) and Path(p).exists()]
+            self._bring_to_front()
+            if paths:
+                self.open_paths(paths)
 
     def change_language(self, code: str, force: bool = False) -> None:
         if code == self.cfg.ui_lang and not force:
@@ -1401,6 +1572,11 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         assert isinstance(app, QApplication)
         apply_language(app, code)
         new = MainWindow()
+        if self._instance_server is not None:
+            with contextlib.suppress(RuntimeError, TypeError):
+                self._instance_server.newConnection.disconnect(self._on_second_instance)
+            new.attach_single_instance(self._instance_server)
+            self._instance_server = None
         new.setGeometry(self.geometry())
         new.show_page("settings")
         new.show()
@@ -1431,6 +1607,11 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         power.keep_awake(False)
         if self.tray is not None:
             self.tray.hide()
+        if self._instance_server is not None:
+            name = self._instance_server.serverName()
+            self._instance_server.close()
+            QLocalServer.removeServer(name)
+            self._instance_server = None
         self.jobp.player.shutdown()
         if self.engine is not None:
             self.engine.stop()
@@ -1480,15 +1661,33 @@ def main() -> None:
     app = QApplication(sys.argv)
     app.setApplicationName("Subloc")
     app.setStyle("Fusion")
+    socket_key = _single_instance_key()
+    if socket_key:
+        sock = QLocalSocket()
+        sock.connectToServer(socket_key)
+        if sock.waitForConnected(200):
+            payload = json.dumps([str(Path(a).resolve()) for a in sys.argv[1:] if Path(a).exists()]).encode("utf-8")
+            sock.write(payload)
+            sock.waitForBytesWritten(500)
+            sock.disconnectFromServer()
+            return
+    server: QLocalServer | None = None
+    if socket_key:
+        QLocalServer.removeServer(socket_key)
+        candidate = QLocalServer()
+        if candidate.listen(socket_key):
+            server = candidate
     cfg = Config.load()
+    migrate_qsettings(cfg)
     apply_language(app, cfg.ui_lang)
     app.setWindowIcon(app_icon())  # every window and the notifications; after apply_language (it needs the fonts)
     if not cfg.setup_done:
         run_setup_flow(None)
     w = MainWindow()
+    w.attach_single_instance(server)
     _windows.append(w)
     w.show()
-    if str(QSettings("Subloc", "Subloc").value("intro", "true")).lower() != "false":
+    if w.cfg.intro:
         play_intro(w)  # Subloc → S → the logo, then the app (a click skips it; Settings turns it off)
     args = [Path(a) for a in sys.argv[1:] if Path(a).exists()]
     if args:
