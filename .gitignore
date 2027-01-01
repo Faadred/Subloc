@@ -44,8 +44,9 @@ library.json
 queue.json
 busy.lock
 busy.json
-# Home-screen thumbnails: frames of the user's videos
+# Home-screen thumbnails and cached Library cover posters
 thumbs/
+library_posters/
 *.part
 
 # Build output (tools/build.py)
