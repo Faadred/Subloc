@@ -147,6 +147,8 @@ class Bus(QObject):
     thumb = Signal(str, float)  # video, duration (Home list thumbnail is ready)
     lib_progress = Signal(str)
     lib_scanned = Signal(object)  # library.Scan, or None when stopped
+    lib_poster = Signal(str, str)  # entry_id, poster_path
+    lib_posters_done = Signal(int)  # fetched count
     update = Signal(object, str, bool)  # update.Release or None, error ("" = fine), asked by the user
     update_progress = Signal(float)
     update_ready = Signal(str, str)  # downloaded installer, error ("" = fine; "stopped")
@@ -177,6 +179,12 @@ def _rows(cues: list[Cue]) -> list[Row]:
 
 
 class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
+    home: HomePage
+    jobp: JobPage
+    libp: LibraryPage
+    queuep: QueuePage
+    settingsp: SettingsPage
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Subloc")
@@ -218,6 +226,8 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         self.lib = library.load()
         self.lib_job: threading.Thread | None = None
         self.lib_cancel = threading.Event()
+        self.poster_job: threading.Thread | None = None
+        self.poster_cancel = threading.Event()
         self._scans: list[tuple[str, bool]] = []  # (folder, deep) waiting to be read
         self.watcher = QFileSystemWatcher(self)
         self._changed: set[str] = set()
@@ -274,6 +284,8 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         b.thumb.connect(self._on_thumb)
         b.lib_progress.connect(self.libp.set_progress)
         b.lib_scanned.connect(self._on_lib_scanned)
+        b.lib_poster.connect(self._on_lib_poster)
+        b.lib_posters_done.connect(self._on_lib_posters_done)
         b.update.connect(self._on_update)
         b.update_progress.connect(lambda f: self.settingsp.show_update(tr("Downloading {n}…", n=f"{f:.0%}"), True))
         b.update_ready.connect(self._on_update_ready)
@@ -287,7 +299,11 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         lp.watch.connect(self.set_library_watch)
         lp.open_video.connect(lambda v: self.open_video(Path(v)))
         lp.translate.connect(self.queue_from_library)
+        lp.translate_existing.connect(self.queue_existing_from_library)
         lp.reveal.connect(lambda v: reveal(Path(v)))
+        lp.view_changed.connect(self.set_library_view)
+        lp.poster_mode_changed.connect(self.set_library_posters)
+        lp.fetch_posters.connect(self.fetch_library_posters)
         self.watcher.directoryChanged.connect(self._on_dir_changed)
         self._change_timer.timeout.connect(self._flush_changes)
         self.home.tgt.currentIndexChanged.connect(lambda *_: self._library_changed(save=False))
@@ -403,6 +419,9 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
             )
             select_data(self.settingsp.voices, bool(c.voices))
             select_data(self.settingsp.scene_pass, bool(c.scene_pass))
+            select_data(self.settingsp.save_source_srt, bool(c.save_source_srt))
+            self.libp.set_view_mode(c.library_view)
+            self.libp.set_poster_mode(c.library_posters)
             self._show_voices()
             self._show_style_name()
         finally:
@@ -454,6 +473,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         c.update_check = str(self.settingsp.update_check.currentData() or "manual")
         c.voices = bool(self.settingsp.voices.currentData())
         c.scene_pass = bool(self.settingsp.scene_pass.currentData())
+        c.save_source_srt = bool(self.settingsp.save_source_srt.currentData())
         c.save()
 
     def _load_style(self) -> SubStyle:
@@ -490,6 +510,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
             style=style,
             voices=bool(self.settingsp.voices.currentData()),
             scene_pass=bool(self.settingsp.scene_pass.currentData()),
+            save_source_srt=bool(self.cfg.save_source_srt),
         )
 
     # ---------------------------------------------------------------- translator status
@@ -1203,6 +1224,8 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
                 self.jobp.view.close_editor()
             else:
                 self.show_page("home")
+        elif self.stack.currentWidget() is self.libp and self.libp.in_detail():
+            self.libp.close_detail()
 
     def show_shortcuts(self) -> None:
         ShortcutsDialog(self).exec()
@@ -1677,6 +1700,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
 
     def closeEvent(self, e):
         self.lib_cancel.set()
+        self.poster_cancel.set()
         self.busy.release()
         if getattr(self, "_closing_for_restart", False):
             self.jobp.player.shutdown()

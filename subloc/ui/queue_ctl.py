@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import power
-from ..batch import BatchReporter, Item, run_batch, save_queue
+from ..batch import WORKING, BatchReporter, Item, run_batch, save_queue
 from ..busy import holder
 from .i18n import tr
 from .pages import select_data
@@ -37,13 +37,35 @@ class QueueMixin:
         if paths:
             self.add_to_queue([Path(p) for p in paths])
 
-    def add_to_queue(self: "MainWindow", videos: list[Path]) -> None:
-        known = {it.video for it in self.queue}
-        new = [Item(v.resolve()) for v in videos if v.resolve() not in known]
-        self.queue += new
+    def add_to_queue(
+        self: "MainWindow",
+        videos: list[Path],
+        *,
+        force: bool = False,
+        output_tag: str = "",
+    ) -> None:
+        by_path = {it.video.resolve(): it for it in self.queue}
+        added = 0
+        requeued = 0
+        for v in videos:
+            rv = v.resolve()
+            existing = by_path.get(rv)
+            if existing is None:
+                item = Item(rv, force=force, output_tag=output_tag)
+                self.queue.append(item)
+                by_path[rv] = item
+                added += 1
+            elif force and existing.status not in WORKING:
+                if existing.status in ("done", "skipped", "failed", "stopped"):
+                    existing.status = "waiting"
+                    existing.error = ""
+                existing.force = True
+                existing.output_tag = output_tag
+                requeued += 1
         self._queue_changed()
-        if new:
-            self.toast(tr("Added {n} videos to the queue", n=len(new)), "ok")
+        total = added + requeued
+        if total:
+            self.toast(tr("Added {n} videos to the queue", n=total), "ok")
         else:
             self.toast(tr("Those videos are already in the queue"), "info")
 
@@ -81,6 +103,7 @@ class QueueMixin:
         opt.prefer_builtin_subs = True
         self.queue_cancel = threading.Event()
         index = {it.video: i for i, it in enumerate(self.queue)}
+        item_opts = {it.video.resolve(): (it.force, it.output_tag) for it in self.queue}
         bus = self.bus
 
         class R(BatchReporter):
@@ -97,7 +120,7 @@ class QueueMixin:
 
         def work() -> None:
             try:
-                run_batch(todo, opt, R(), self.queue_cancel)
+                run_batch(todo, opt, R(), self.queue_cancel, item_opts=item_opts)
             finally:
                 bus.queue_done.emit()
 

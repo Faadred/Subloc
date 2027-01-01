@@ -448,6 +448,10 @@ class SegControl(QFrame):
     def set_text(self, key: str, text: str) -> None:
         self.keys[key].setText(text)
 
+    def select(self, key: str) -> None:
+        if key in self.keys:
+            self.keys[key].setChecked(True)
+
 
 class JobPage(QWidget):
     back = Signal()
@@ -1131,6 +1135,18 @@ class SettingsPage(QWidget):
             "(man, woman, several). Reading each scene first finds a listener for more lines "
             "but is slower and, in tests so far, not more accurate.",
             spw,
+        )
+        self.save_source_srt = FitCombo()
+        self.save_source_srt.setObjectName("boxed")
+        self.save_source_srt.addItem("Off (translated file only)", False)
+        self.save_source_srt.addItem("On (also save original language)", True)
+        self.save_source_srt.currentIndexChanged.connect(lambda *_: self.changed.emit())
+        add_row(
+            extra_form,
+            "Save original-language SRT",
+            "Also save a separate .srt transcript in the video's original spoken language next to the "
+            "translated subtitles.",
+            self.save_source_srt,
         )
         extra_form.setColumnStretch(0, 3)
         extra_form.setColumnStretch(1, 2)

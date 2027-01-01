@@ -17,7 +17,8 @@
 - **يترجم بفهم للسياق وبصياغة كاملة وطبيعية:** يترجم المشهد كاملًا لا السطر وحده باستخدام نموذج **`Subloc-Gemma4-E4B`** المدمج افتراضيًا ([`Faadred/Subloc-Gemma4-E4B`](https://huggingface.co/Faadred/Subloc-Gemma4-E4B)، بنسخة `Q4_K_M` الافتراضية وخيار `Q6_K` الأعلى دقة — يعمل مباشرة دون LM Studio أو Ollama)، ولا يمسّ التوقيت أبدًا. النموذج مضبوط خصيصًا لترجمات Subloc لإنتاج عربية فصحى بيضاء طبيعية بأسلوب منصّات البث دون حذف أي جملة أو عبارة، مع تعريب الأسماء والأماكن وأسماء الأعمال الأجنبية تعريبًا سليمًا.
 - **إعدادات المترجم في مكان واحد:** من **إعدادات المترجم** يمكنك التبديل مباشرة بين المحرّك المدمج (`llama.cpp`) والخادم الخارجي (LM Studio أو Ollama أو أي خادم متوافق مع OpenAI مع مفتاح API اختياري)، وضبط حد السياق (`4K–32K`)، والطلبات المتوازية، والمعالج/بطاقة الرسوميات (GPU/CPU)، ونافذة سياق الحوار، وتعليمات ترجمة إضافية، وخيارات متقدمة لدرجة الحرارة وموجّه النظام، وتحديث `llama.cpp` — دون إعادة تشغيل الإعداد.
 - **ملاحظة سياق اختيارية قبل البدء:** يمكنك إضافة ملاحظة اختيارية لكل فيديو (مثل النوع، النبرة، العلاقات أو أسماء الشخصيات) لتوجيه الترجمة قبل انطلاقها.
-- **ميزات إضافية عند الطلب فقط:** من الإعدادات ← **ميزات إضافية** (معطّلة افتراضيًا ولا تُنزَّل إلا إذا طلبتها): توحيد كتابة الأسماء في كل الحلقات، وتمييز المتحدثين وأصواتهم (رجل/امرأة) وتحديد لمن يُوجَّه الكلام («أنت» لرجل، «أنتي» لامرأة، «أنتم» لمجموعة؛ المؤنث بياء ظاهرة).
+- **مكتبة بطاقات للمسلسلات والأفلام:** اعرض مجلداتك كبطاقات سينمائية (أو بالشجرة التقليدية)، مع صفحة تفاصيل للمسلسلات متعددة المواسم وتبويبات لكل موسم، وملصقات محلية تلقائية أو جلب اختياري للملصقات، وإمكانية إنشاء ترجمة إضافية بجانب الترجمات الموجودة (`.subloc.srt`) أو استبدالها دون حظر.
+- **ميزات إضافية عند الطلب فقط:** من الإعدادات ← **ميزات إضافية** (معطّلة افتراضيًا ولا تُنزَّل إلا إذا طلبتها): توحيد كتابة الأسماء في كل الحلقات، وتمييز المتحدثين وأصواتهم (رجل/امرأة) وتحديد لمن يُوجَّه الكلام («أنت» لرجل، «أنتي» لامرأة، «أنتم» لمجموعة؛ المؤنث بياء ظاهرة)، وخيار حفظ ملف `.srt` باللغة الأصلية (افتراضيًا يُحفظ ملف الترجمة فقط).
 - **لا يفوته الهمس:** يستمع مرة ثانية، بصوت مرفوع، إلى الكلام الهادئ الذي لم يُكتب في المرة الأولى (مع TinyASR وWhisper).
 - **يستفيد من الترجمة الموجودة:** إن كان في الملف ترجمة (إنجليزية مثلًا) يترجمها مباشرة، فيكون أسرع وبتوقيت احترافي.
 - **يتعامل مع الملفات الحقيقية:** عدة مسارات صوتية، مقاطع بلغات مختلطة (عبر Whisper)، ملفات تالفة، ومجلدات مواسم كاملة.
@@ -68,7 +69,8 @@ they were made in — and designed so anyone can use it: subtitles can be made i
 - **Translates with context — complete and natural** — runs **[`Subloc-Gemma4-E4B`](https://huggingface.co/Faadred/Subloc-Gemma4-E4B)** built in by default (`Q4_K_M`, ~6.15 GB, standalone — no LM Studio or Ollama needed; optional `Q6_K` ~7.02 GB for higher precision), fine-tuned specifically for Subloc's `v3` subtitle pipeline. Translates whole scenes without touching timing, producing complete, natural streaming-style Arabic subtitles with no dropped clauses and proper Arabization of foreign names, places, and titles.
 - **Translator settings in one place** — open **Translator settings** anytime without re-running Setup to switch between the **Built-in** engine (`llama.cpp`) and an **External server** (LM Studio, Ollama, or any OpenAI-compatible server with an optional API key), configure context limit (`4K–32K`), parallel requests, GPU/CPU, dialogue context window, extra translation instructions, advanced temperature and system prompt, and `llama.cpp` updates.
 - **Optional per-video context note** — add a brief context note before starting a video (genre, tone, character names, or relationships) to steer the translation.
-- **Optional Extra features** — neatly tucked under Settings → **Extra features** (all off by default, voice models downloaded only when you ask): consistent character names across episodes, speaker and man/woman voice detection, and listener choice so "you" comes out right in Arabic («هل أنت مستعد؟» to a man, «هل أنتي مستعدة؟» to a woman, «هل أنتم مستعدون؟» to a group — feminine with a visible ي).
+- **Cinema Cards Library & multi-season drill-down** — browse your movie, series, and anime folders as 2:3 poster cards (with clean title-only fallback and optional opt-in poster fetching) or switch to the classic Tree view anytime; drill into multi-season shows with per-season pills, and freely create additional translations (`.subloc.srt`) alongside existing subtitles or replace them.
+- **Optional Extra features** — neatly tucked under Settings → **Extra features** (all off by default, voice models downloaded only when you ask): consistent character names across episodes, speaker and man/woman voice detection, listener choice so "you" comes out right in Arabic («هل أنت مستعد؟» to a man, «هل أنتي مستعدة؟» to a woman, «هل أنتم مستعدون؟» to a group — feminine with a visible ي), and an option to also save the original-language `.srt` (by default only the translated subtitle file is written).
 - **Doesn't miss whispers** — quiet speech the first pass skipped is listened to again, louder (with both TinyASR and Whisper).
 - **Uses existing subtitles** — if the file already has subtitles (say, English), it translates those
   instead: faster, with professional timing.
@@ -173,9 +175,10 @@ Saved next to the video, so VLC, MPV, Plex and most TVs pick the subtitles up au
 
 | File | What |
 |---|---|
-| `Video.ar.srt` | translated subtitles |
+| `Video.ar.srt` | translated subtitles (only file written by default) |
+| `Video.ar.subloc.srt` | optional additional translation saved alongside existing subtitles |
 | `Video.ar.ass` | the same, in your chosen style (when a style is set) |
-| `Video.<lang>.srt` | the original-language transcript |
+| `Video.<lang>.srt` | optional original-language transcript (off by default; enable in Settings → Extra features) |
 | `Video.subloc.json` | saved progress — stop anytime and continue later |
 | `subloc.glossary.json` | names in this folder and how they are written — edit to fix a name everywhere |
 

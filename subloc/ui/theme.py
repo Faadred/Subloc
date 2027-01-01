@@ -77,6 +77,7 @@ def stylesheet() -> str:
         else "subcontrol-position: right center; subcontrol-origin: padding; right: 8px;"
     )
     menu_pad = "padding-left: 26px;" if is_rtl else "padding-right: 26px;"
+    posters_pad = "padding: 8px 14px 8px 28px;" if is_rtl else "padding: 8px 28px 8px 14px;"
     return f"""
     QWidget {{ color: {TEXT}; font-family: "{SANS}"; font-size: 10pt; }}
     QMainWindow, #page {{ background: {BG}; }}
@@ -104,14 +105,17 @@ def stylesheet() -> str:
     QComboBox {{ background: transparent; border: none; padding: 2px 0; font-weight: 500; }}
     QComboBox::drop-down {{ border: none; width: 18px; }}
     QComboBox::down-arrow {{ image: url({CHEVRON}); width: 10px; height: 10px; }}
-    QPushButton::menu-indicator {{ image: url({CHEVRON}); {menu_pos} }}
-    QPushButton[menu="true"] {{ {menu_pad} }}
     QComboBox QAbstractItemView {{ background: {SURFACE_2}; border: 1px solid {LINE}; selection-background-color:
                                   {SURFACE_3}; outline: none; padding: 4px; }}
     QComboBox#boxed {{ background: {SURFACE_2}; border: 1px solid {LINE}; border-radius: 7px; padding: 5px 8px; }}
 
     QPushButton {{ background: {SURFACE_2}; border: 1px solid {LINE}; border-radius: 8px; padding: 8px 14px;
                    font-weight: 500; }}
+    QPushButton[menu="true"]::menu-indicator {{ image: url({CHEVRON}); {menu_pos} }}
+    QPushButton[menu="true"] {{ {menu_pad} }}
+    QPushButton#postersBtn {{ {posters_pad} }}
+    QPushButton#postersBtn::menu-indicator {{ image: url({CHEVRON}); subcontrol-position: right center;
+                                              subcontrol-origin: padding; right: 8px; }}
     QPushButton:hover {{ background: {SURFACE_3}; }}
     QPushButton:disabled {{ color: {FAINT}; }}
     QPushButton#primary {{ background: {ACCENT}; color: {ACCENT_INK}; border-color: {ACCENT}; font-weight: 600; }}
@@ -148,8 +152,18 @@ def stylesheet() -> str:
     QScrollBar::handle:vertical {{ background: {SURFACE_3}; border-radius: 4px; min-height: 30px; }}
     QScrollBar::handle:vertical:hover {{ background: #343a41; }}
     QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{
-        background: none; height: 0; }}
+        background: none; height: 0; width: 0; }}
+    QScrollBar:horizontal {{ background: transparent; height: 7px; margin: 1px; }}
+    QScrollBar::handle:horizontal {{ background: {SURFACE_3}; border-radius: 3px; min-width: 30px; }}
+    QScrollBar::handle:horizontal:hover {{ background: #343a41; }}
     QListView {{ background: transparent; border: none; outline: none; }}
+
+    #posterBanner {{ background: #191c22; border: 1px solid #4a3f1d; border-radius: 10px; }}
+    QPushButton#seasonPill {{ background: {SURFACE}; border: 1px solid {LINE}; border-radius: 13px;
+                              padding: 5px 12px; color: {MUTED}; font-size: 9pt; font-weight: 500; }}
+    QPushButton#seasonPill:hover {{ color: {TEXT}; background: {SURFACE_2}; border-color: #3a3f46; }}
+    QPushButton#seasonPill:checked {{ background: {SURFACE_3}; color: {TEXT}; border-color: {ACCENT};
+                                      font-weight: 600; }}
 
     QTreeWidget#library {{ background: {SURFACE}; border: 1px solid {LINE}; border-radius: 12px; padding: 4px;
                            outline: none; }}

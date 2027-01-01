@@ -1,5 +1,5 @@
-"""The Library: adding and removing folders, scans on a background thread, watching folders, and statuses
-after Subloc worked on a video.
+"""The Library: adding and removing folders, scans on a background thread, watching folders, opt-in posters,
+and statuses after Subloc worked on a video.
 
 Part of the main window (MainWindow in app.py inherits it).
 """
@@ -11,11 +11,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtWidgets import (
+    QDialog,
     QMessageBox,
 )
 
-from .. import library, recent
+from .. import library, posters, recent
+from ..langs import LANGS
 from .i18n import tr
+from .library_cards import ExistingSubtitlesDialog
 
 if TYPE_CHECKING:
     from .app import MainWindow
@@ -23,6 +26,7 @@ if TYPE_CHECKING:
 
 class LibraryMixin:
     lib_job: threading.Thread | None
+    poster_job: threading.Thread | None
 
     def _library_changed(self: "MainWindow", save: bool = True) -> None:
         if save:
@@ -55,9 +59,94 @@ class LibraryMixin:
         self._update_watcher()
         self.toast(tr("Removed from the library. Nothing was deleted from your disk."), "ok")
 
-    def queue_from_library(self: "MainWindow", videos: list[str]) -> None:
-        self.add_to_queue([Path(v) for v in videos])
+    def queue_from_library(
+        self: "MainWindow",
+        videos: list[str],
+        *,
+        force: bool = False,
+        output_tag: str = "",
+    ) -> None:
+        self.add_to_queue([Path(v) for v in videos], force=force, output_tag=output_tag)
         self.show_page("queue")
+
+    def _ask_existing_subtitles(self: "MainWindow", count: int, target: str) -> tuple[bool, str] | None:
+        lang_name = tr(LANGS.get(target, target))
+        dlg = ExistingSubtitlesDialog(self, count, lang_name, target)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            return dlg.choice
+        return None
+
+    def queue_existing_from_library(self: "MainWindow", videos: list[str]) -> None:
+        if not videos:
+            return
+        target = self.home.tgt.currentData() or "ar"
+        idx = self.lib.index()
+        existing = sum(1 for p in videos if (v := idx.get(recent.key(p))) is not None and v.status(target) == "done")
+        choice = self._ask_existing_subtitles(existing or len(videos), target)
+        if choice is None:
+            return
+        force, output_tag = choice
+        self.queue_from_library(videos, force=force, output_tag=output_tag)
+
+    def set_library_view(self: "MainWindow", mode: str) -> None:
+        self.cfg.library_view = mode if mode in ("cards", "tree") else "cards"
+        self.cfg.save()
+
+    def set_library_posters(self: "MainWindow", mode: str) -> None:
+        mode = mode if mode in ("ask", "fetch", "none") else "ask"
+        self.cfg.library_posters = mode
+        self.cfg.save()
+        self.libp.set_poster_mode(mode)
+        if mode == "fetch":
+            self.fetch_library_posters()
+        elif mode == "none":
+            self.poster_cancel.set()
+
+    def fetch_library_posters(self: "MainWindow") -> None:
+        if self.cfg.library_posters != "fetch":
+            self.cfg.library_posters = "fetch"
+            self.cfg.save()
+            self.libp.set_poster_mode("fetch")
+        if self.poster_job is not None and self.poster_job.is_alive():
+            return
+        target = self.home.tgt.currentData() or "ar"
+        entries = library.group_library(self.lib, target)
+        missing = [
+            (e.id, e.title, e.kind)
+            for e in entries
+            if not (e.local_poster and os.path.isfile(e.local_poster))
+            and posters.cached_poster(e.title, e.kind) is None
+        ]
+        if not missing:
+            self.libp.refresh_poster_banner()
+            return
+        self.poster_cancel = threading.Event()
+        cancel = self.poster_cancel
+        bus = self.bus
+
+        def work() -> None:
+            fetched = 0
+            try:
+                for eid, title, kind in missing:
+                    if cancel.is_set():
+                        break
+                    hit = posters.fetch_poster(title, kind, cancel=cancel)
+                    if hit is not None:
+                        fetched += 1
+                        bus.lib_poster.emit(eid, str(hit))
+            finally:
+                bus.lib_posters_done.emit(fetched)
+
+        job = threading.Thread(target=work, daemon=True)
+        self.poster_job = job
+        job.start()
+
+    def _on_lib_poster(self: "MainWindow", entry_id: str, path: str) -> None:
+        self.libp.update_poster(entry_id, path)
+
+    def _on_lib_posters_done(self: "MainWindow", count: int) -> None:
+        self.poster_job = None
+        self.libp.refresh_poster_banner()
 
     def _scan(self: "MainWindow", folder: str, deep: bool) -> None:
         if (folder, deep) not in self._scans:
@@ -106,6 +195,8 @@ class LibraryMixin:
             if s.deep:  # a scan the user asked for (watching reads folders quietly)
                 name = os.path.basename(s.folder.rstrip("\\/")) or s.folder
                 self.toast(tr("{folder}: {n} videos found", folder=name, n=len(s.videos)), "ok")
+            if self.cfg.library_posters == "fetch":
+                self.fetch_library_posters()
         self._next_scan()
 
     def set_library_watch(self: "MainWindow", on: bool) -> None:
