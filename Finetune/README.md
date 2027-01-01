@@ -6,8 +6,8 @@
 
 تهدف مساحة العمل هذه (`Finetune/`) إلى **تخصيص نموذج `Gemma 4 E4B`** (~4.5B معامل نشط / ~8B إجمالي، وحجم ~5.3–5.6 GB بصيغة `Q4_K_M`) لإنتاج **`Subloc-Gemma4-E4B`**: نموذج محلي سريع ومتخصص في ترجمة ترجمات الفيديو (Subtitles) بتنسيق JSON الدقيق الخاص بتطبيق **Subloc (`v3`)** وبأسلوب **الفصحى البيضاء المبسّطة** على غرار Netflix و Prime Video (ترجمة كاملة دون اقتطاع، تعريب الأسماء الأجنبية، احترام جنس المخاطَب بصيغة الياء الظاهرة `أنتي / لكي / كنتي`، وتفادي الأحرف الفارسية)، مع الحفاظ على قدرات النموذج متعددة اللغات.
 
-- **نموذج الأساس:** `unsloth/gemma-4-E4B-it` أو `google/gemma-4-E4B-it` (رخصة **Apache 2.0**، أوزان `safetensors` مفتوحة). *(ملاحظة: النموذج الافتراضي الحالي في Subloc وهو `HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive` متوفر بصيغة `GGUF` فقط ولا يمكن تدريبه مباشرة.)*
-- **الاستراتيجية المعتمدة:** عدم التدريب على ملفات `OpenSubtitles` العربية الخام المشوّشة؛ بل **تقطير البيانات (Teacher Distillation)** محلياً بتكلفة `$0` باستخدام نماذج Apache 2.0 قوية (`gemma-4-26B-A4B-it` و `gemma-4-31B-it` و `Qwen3-32B`) فوق نصوص مصدرية نظيفة وبنفس نافذة سياق Subloc (`before=8`، `after=3`، `batch=25`)، يليها تحقق آلي صارم عبر `scripts/schema_validator.py`، ثم تدريب **BF16 LoRA / QLoRA** (عبر Unsloth + TRL داخل **WSL2 Ubuntu**)، ثم **DPO** اختياري، ثم تحويل `GGUF` مع **`imatrix` متعدد اللغات**.
+- **نموذج الأساس:** `google/gemma-4-E4B-it` / `unsloth/gemma-4-E4B-it` (رخصة **Apache 2.0**، أوزان `safetensors` مفتوحة)، مع خطوة اختيارية موصى بها لتشغيل **`p-e-w/heretic` قبل التدريب (Before SFT)** لتقليل الرفض غير المرغوب فيه في حوارات الأفلام الجريئة قبل البدء بـ LoRA SFT. *(ملاحظة: النموذج الافتراضي الحالي في Subloc وهو `HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive` متوفر بصيغة `GGUF` فقط ولا يمكن تدريبه مباشرة.)*
+- **الاستراتيجية المعتمدة:** عدم التدريب على ملفات `OpenSubtitles` العربية الخام المشوّشة؛ بل **تقطير البيانات (Teacher Distillation)** محلياً بتكلفة `$0` باستخدام نماذج Apache 2.0 قوية (`gemma-4-26B-A4B-it` و `gemma-4-31B-it` و `Qwen3-32B`) فوق نصوص مصدرية نظيفة وبنفس نافذة سياق Subloc (`before=8`، `after=3`، `batch=25`)، يليها تحقق آلي صارم عبر `scripts/schema_validator.py`، ثم تشغيل **`p-e-w/heretic`** (اختياري، قبل SFT لمعالجة أي انحراف KL طفيف أثناء التدريب)، ثم تدريب **BF16 LoRA / QLoRA** (عبر Unsloth + TRL داخل **WSL2 Ubuntu**)، ثم **DPO** اختياري، ثم تحويل `GGUF` مع **`imatrix` متعدد اللغات**.
 - **العتاد المرجعي:** بطاقة **RTX 4090 (24 GB VRAM)** + **96 GB RAM** على نظام Windows + WSL2 Ubuntu (بيئة Python معزولة تماماً عن `.venv` الخاصة بالتطبيق).
 - **للتفاصيل الكاملة والروابط الموثّقة:** راجع [RESEARCH_REPORT.md](RESEARCH_REPORT.md).
 
@@ -56,14 +56,20 @@ Finetune/
 │   ├── sft_gemma4_e4b.yaml        # [tracked] Starter Unsloth/TRL SFT (+ optional DPO) & GGUF/imatrix config
 │   └── dataset_mix.yaml           # [tracked] Language ratios, teacher roles, quality thresholds & eval plan
 ├── scripts/
-│   └── schema_validator.py        # [tracked] Validates JSONL files against Subloc v3 invariants (runs in .venv)
+│   ├── prepare_sources.py         # [tracked] Downloads clean open sources & packs Subloc v3 windows (.venv)
+│   ├── distill_local.py           # [tracked] Resumable local teacher distillation via llama-server (.venv)
+│   ├── schema_validator.py        # [tracked] Validates JSONL files against Subloc v3 invariants (.venv)
+│   ├── setup_wsl_train.sh         # [tracked] Idempotent WSL2 venv + Heretic + standalone llama.cpp setup
+│   ├── run_heretic.sh             # [tracked] Optional pre-SFT refusal suppression with p-e-w/heretic (WSL2)
+│   ├── train_sft.py               # [tracked] Unsloth + TRL BF16 LoRA SFT with label-mask sanity check
+│   └── export_gguf.sh             # [tracked] BF16 GGUF -> multilingual imatrix -> Q4_K_M & Q6_K quantize
 ├── data/
-│   ├── raw/                       # [git-ignored except .gitkeep] Downloaded corpora & raw teacher outputs
-│   ├── processed/                 # [git-ignored except .gitkeep] Filtered SFT/DPO JSONL & imatrix calibration text
+│   ├── raw/                       # [git-ignored except .gitkeep] Downloaded corpora & raw source windows
+│   ├── processed/                 # [git-ignored except .gitkeep] Filtered SFT/DPO JSONL & rejected pairs
 │   └── eval/                      # [git-ignored except .gitkeep] Held-out Gold Eval Set & public benchmark splits
 ├── checkpoints/                   # [git-ignored] Intermediate LoRA/trainer checkpoints
-├── outputs/                       # [git-ignored except .gitkeep] Merged BF16 safetensors & eval reports
-└── models/                        # [git-ignored except .gitkeep] Exported BF16 / Q4_K_M / Q6_K .gguf & .imatrix.gguf
+├── outputs/                       # [git-ignored except .gitkeep] Merged BF16 safetensors/GGUF, imatrix & reports
+└── models/                        # [git-ignored except .gitkeep] Heretic base & final Q4_K_M / Q6_K .gguf builds
 ```
 
 > **Privacy & Copyright Rule:** Never commit raw corpora, copyrighted subtitles, model weights, or private local test media into git.
@@ -122,29 +128,64 @@ Every training record **must mirror `subloc/translate.py` and `subloc/langs.py` 
 
 ## 5. Quick-Start Workflow (Phase 1 → Phase 5)
 
-1. **Phase 1 — Data Collection & Local Apache-2.0 Distillation:**
-   - Gather clean open-licensed source transcripts (`JESC` CC BY-SA 4.0, `Blender Open Movies` CC BY, `Mozilla Common Voice` CC0, `LibriSpeech` CC BY 4.0, filtered `Tatoeba` CC BY, and research-scoped `OpenSubtitles2024` / `TED2020`).
-   - Slice into sliding Subloc `v3` windows (`batch=25`, `before=8`, `after=3`, `configs/dataset_mix.yaml`) and distill locally at `$0` via `llama-server --jinja` running **`google/gemma-4-26B-A4B-it`** (fast bulk, ~150–180 tok/s on 4090) + **`google/gemma-4-31B-it`** / **`Qwen/Qwen3-32B`** (hard idioms, JA/KO cross-check, DPO `chosen`).
-   - Start with a **2,000-batch pilot** (~40k–50k lines) before scaling to **10,000–15,000 batches** for v1.
-2. **Phase 2 — Automated Validation & Filtering (`scripts/schema_validator.py`):**
-   - Run directly with Subloc's runtime `.venv` (no training packages needed):
+1. **Phase 1 — Data Collection & Local Apache-2.0 Distillation (Windows `.venv`):**
+   - Gather clean open-licensed source transcripts (`JESC` CC BY-SA 4.0, OPUS `Tatoeba` / `TED2020` / streamed `OpenSubtitles`), strip HTML/watermarks, isolate a SHA-256 held-out eval split, and pack Subloc `v3` windows (`batch=25`, `before=8`, `after=3`):
      ```powershell
-     .venv\Scripts\python Finetune\scripts\schema_validator.py Finetune\data\raw\distilled_pilot.jsonl `
-       --write-clean Finetune\data\processed\train_sft.jsonl `
-       --write-rejected Finetune\data\raw\rejected_for_dpo.jsonl
+     .venv\Scripts\python Finetune\scripts\prepare_sources.py `
+       --batches 2000 --eval-lines 450 `
+       --out Finetune\data\raw\pilot_sources.jsonl `
+       --eval-out Finetune\data\eval\gold_eval_sources.jsonl
+     ```
+   - Smoke-test local Apache 2.0 distillation (`gemma-4-26B-A4B-it` Q4_K_M, `$0`) with `--limit 5`, then run full overnight resumable distillation:
+     ```powershell
+     # Auto-download teacher (if needed) and verify 5 batches end-to-end:
+     .venv\Scripts\python Finetune\scripts\distill_local.py --download-teacher --limit 5
+
+     # Full resumable pilot run (auto-skips already completed batch_ids):
+     .venv\Scripts\python Finetune\scripts\distill_local.py --parallel 2
+     ```
+2. **Phase 2 — Automated Validation & Filtering (Windows `.venv`):**
+   - `distill_local.py` validates every batch inline; re-validate or audit any JSONL file at any time:
+     ```powershell
+     .venv\Scripts\python Finetune\scripts\schema_validator.py Finetune\data\processed\train_sft.jsonl `
+       --write-clean Finetune\data\processed\train_sft_clean.jsonl `
+       --write-rejected Finetune\data\processed\rejected_for_dpo.jsonl
      ```
    - Checks strict `{"lines": [...]}` JSON, exact ordered IDs, zero duplicates, `src` anchoring (`subloc.translate.anchored`), `to` addressee validity, zero Persian letters (`subloc.langs._ARABIC_LETTERS` + `چ`), zero disallowed Latin words (allowing alphanumeric codes like `iPhone 15`, `S13`), no stale `max_chars`, no `<|channel>thought` leaks, and length-ratio truncation bounds.
-3. **Phase 3 — SFT LoRA (+ Optional Stage-2 DPO) in WSL2:**
-   - Train `unsloth/gemma-4-E4B-it` using `configs/sft_gemma4_e4b.yaml` (`BF16 LoRA` or `4-bit QLoRA`, `r=32`, `alpha=64`, `max_seq_length=8192`, `train_on_responses_only`, 2 epochs). Verify decoded active labels on `train_dataset[0]` first! (Initial loss ~13–15 is normal on Gemma 4 E4B.)
-   - Optionally run 1 epoch of **DPO** (`lr=2e-6..5e-6`, `beta=0.1..0.3`) on auto-mined `(chosen, rejected)` pairs targeting truncation, stiff calques, Latin leaks, and gender mistakes.
-4. **Phase 4 — BF16 Merge, GGUF Conversion & Multilingual `imatrix` Quantization:**
-   - Merge LoRA via `save_pretrained_merged(..., save_method="merged_16bit")`.
-   - Convert with a separate up-to-date full `llama.cpp` clone (`transformers>=5.0.0`, tracking PLE fix [`ggml-org/llama.cpp#22243`](https://github.com/ggml-org/llama.cpp/issues/22243)) via `convert_hf_to_gguf.py --outtype bf16`.
-   - Compute `llama-imatrix -ngl 99 --parse-special --output-frequency 10` on a **multilingual subtitle calibration file** (40% AR / 25% EN / 15% JA / 10% KO+TR / 10% Subloc JSON).
-   - Quantize to **`Q4_K_M`** with `--token-embedding-type q8_0 --output-tensor-type q8_0` (daily driver) plus **`Q6_K`** (near-lossless reference).
+3. **Phase 3 — WSL2 Setup, Optional Pre-SFT `p-e-w/heretic`, & BF16 LoRA SFT:**
+   - **Step 3a — One-time idempotent WSL2 Ubuntu setup** (creates `~/venvs/subloc-ft`, pins PyTorch's Triton ABI, installs `Finetune/requirements.txt` + `heretic-llm`, clones & builds standalone `~/tools/llama.cpp`):
+     ```bash
+     bash Finetune/scripts/setup_wsl_train.sh
+     ```
+   - **Step 3b — Optional (Recommended) `p-e-w/heretic` refusal suppression *BEFORE* SFT:**
+     - **Why BEFORE > AFTER:** Abliteration modifies base weights slightly and introduces a small KL-divergence shift. Running BF16 LoRA SFT **after** Heretic heals that tiny KL drift while teaching Subloc's exact `v3` JSON schema and MSA Arabic style — keeping refusal suppression intact for mature/dramatic film dialogue. Running Heretic **after** SFT risks perturbing carefully tuned JSON formatting and Arabic morphology.
+     ```bash
+     bash Finetune/scripts/run_heretic.sh \
+       --model google/gemma-4-E4B-it \
+       --out Finetune/models/gemma-4-E4B-it-heretic
+     ```
+     *(When Heretic finishes, choose the Pareto-optimal trial with low refusals & minimal KL divergence, save locally to `Finetune/models/gemma-4-E4B-it-heretic`. Skip this step to fall back automatically to `unsloth/gemma-4-E4B-it`.)*
+   - **Step 3c — Config dry-run & BF16 LoRA SFT (+ auto-merge to `Finetune/outputs/sft_merged_bf16`):**
+     ```bash
+     source ~/venvs/subloc-ft/bin/activate
+
+     # Config & JSONL smoke test (also runs on Windows/CI without GPU or Unsloth):
+     python Finetune/scripts/train_sft.py --dry-run
+
+     # Full training run (auto-detects Finetune/models/gemma-4-E4B-it-heretic if present):
+     python Finetune/scripts/train_sft.py --config Finetune/configs/sft_gemma4_e4b.yaml
+     ```
+     `train_sft.py` enforces `chat_template="gemma-4"` (no `<|channel>thought`), applies `train_on_responses_only` (`<|turn>user\n` / `<|turn>model\n`), and runs a **mandatory sample-0 label masking sanity check** before step 1! (Initial loss ~13–15 is normal on Gemma 4 E4B.)
+   - *(Optional Stage-2 DPO: `lr=2e-6..5e-6`, `beta=0.1..0.3`, 1 epoch on auto-mined `(chosen, rejected)` pairs targeting truncation, stiff calques, Latin leaks, and gender mistakes.)*
+4. **Phase 4 — BF16 GGUF Conversion, Multilingual `imatrix` & Quantization (WSL2):**
+   - Converts `Finetune/outputs/sft_merged_bf16` → `Finetune/outputs/subloc-gemma4-e4b-bf16.gguf`, builds a balanced multilingual `imatrix` corpus (`Finetune/outputs/imatrix_calib.txt`: 40% AR / 25% EN / 15% JA / 10% KO+TR+EU / 10% Subloc `v3` JSON), computes `Finetune/outputs/subloc-gemma4-e4b.imatrix` (`-ngl 99 --parse-special --output-frequency 10`), and quantizes both **`Q4_K_M`** (~5.5 GB target) and **`Q6_K`** (~6.8 GB reference) with `--token-embedding-type q8_0 --output-tensor-type q8_0`:
+     ```bash
+     bash Finetune/scripts/export_gguf.sh
+     ```
+     *(Uses standalone `~/tools/llama.cpp` with `transformers>=5.0.0`, tracking PLE fix [`ggml-org/llama.cpp#22243`](https://github.com/ggml-org/llama.cpp/issues/22243), and prints final sizes + SHA-256 checksums.)*
 5. **Phase 5 — Gold Eval Benchmark & Subloc Integration Verification:**
    - Score against `FLORES+` (`devtest`), `IWSLT 2017` (`en-ar`), `OpenSubtitles2024` held-out test sets, and a 400–500 line **Gold Eval Set** (+ private local real-video clips never committed to git).
-   - Load `Finetune/models/subloc-gemma4-e4b-Q4_K_M.gguf` inside Subloc via **Translator settings… → Choose .gguf…** (update Subloc's `llama.cpp` first via **Check for a newer version**), verify `<data_dir>/logs/translator-engine.log`, and compare head-to-head against the stock `HauhauCS` default.
+   - Load `Finetune/models/subloc-gemma4-e4b-Q4_K_M.gguf` inside Subloc via **Settings → Translator settings… → Choose .gguf…** (update Subloc's `llama.cpp` first via **Check for a newer version**), verify `<data_dir>/logs/translator-engine.log`, and compare head-to-head against the stock `HauhauCS` default.
 
 ---
 
@@ -158,13 +199,17 @@ Every training record **must mirror `subloc/translate.py` and `subloc/langs.py` 
   - [x] Created `Finetune/` directory layout, `.gitignore` rules, `requirements.txt`, and starter YAML configs (`configs/sft_gemma4_e4b.yaml`, `configs/dataset_mix.yaml`)
   - [x] Built & unit-tested `scripts/schema_validator.py` (`tests/test_finetune_validator.py`)
 - [ ] **Phase 1 — Pilot Data & Gold Eval Set (2k batches + 450 eval lines):**
-  - [ ] Build `scripts/prepare_sources.py` to sample clean open sources into Subloc `v3` sliding windows
-  - [ ] Build `scripts/distill_local.py` targeting local `llama-server --jinja` (`gemma-4-26B-A4B-it` / `31B-it` / `Qwen3-32B`)
-  - [ ] Assemble held-out Gold Eval Set (400–500 lines) + public `FLORES+` / `IWSLT 2017` / `OpenSubtitles2024` eval slices
+  - [x] Build `scripts/prepare_sources.py` to sample clean open sources into Subloc `v3` sliding windows
+  - [x] Build `scripts/distill_local.py` targeting local `llama-server --jinja` (`gemma-4-26B-A4B-it` / `31B-it` / `Qwen3-32B`)
+  - [ ] Run `prepare_sources.py` + `distill_local.py` to assemble 2k-batch pilot + held-out Gold Eval Set (400–500 lines) + public `FLORES+` / `IWSLT 2017` / `OpenSubtitles2024` eval slices
   - [ ] Validate pilot dataset with `scripts/schema_validator.py` (target: 100% pass on clean split)
 - [ ] **Phase 2 — Pilot Training & GGUF Pipeline Smoke Test:**
-  - [ ] Set up WSL2 Ubuntu venv (`~/venvs/subloc-ft`, `.wslconfig memory=48GB`)
-  - [ ] Build `scripts/train_sft.py` with `train_on_responses_only` label-mask sanity print
+  - [x] Build `scripts/setup_wsl_train.sh` (WSL2 venv + Triton pin + `heretic-llm` + standalone `llama.cpp`)
+  - [x] Build `scripts/run_heretic.sh` (optional pre-SFT refusal suppression with `p-e-w/heretic`)
+  - [x] Build `scripts/train_sft.py` with `train_on_responses_only`, `--dry-run`, & mandatory sample-0 label-mask sanity check
+  - [x] Build `scripts/export_gguf.sh` (BF16 GGUF → multilingual `imatrix` → `Q4_K_M` & `Q6_K` with `q8_0` embeddings/head)
+  - [ ] Run `setup_wsl_train.sh` inside WSL2 Ubuntu (confirm `.wslconfig memory=48GB`)
+  - [ ] Run optional `run_heretic.sh` BEFORE SFT on `google/gemma-4-E4B-it`
   - [ ] Run 2k-batch pilot SFT → merge BF16 → `imatrix` → `Q4_K_M` + `Q6_K`
   - [ ] Verify GGUF loads cleanly in Subloc (`--jinja`, zero schema retries) and beats stock baseline on Gold Eval
 - [ ] **Phase 3 — Full v1 Scale-Up (10k–15k batches) + Optional DPO:**

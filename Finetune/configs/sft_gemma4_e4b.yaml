@@ -11,15 +11,21 @@ run:
   name: "subloc-gemma4-e4b-v1-pilot"
   seed: 42
   output_dir: "Finetune/outputs/sft_gemma4_e4b_v1"
+  lora_adapter_dir: "Finetune/outputs/sft_gemma4_e4b_v1/lora_adapter"
   logging_steps: 10
   eval_steps: 100
   save_steps: 200
   save_total_limit: 3
 
 model:
-  # Official Apache 2.0 ungated base (do NOT use HauhauCS GGUF-only repo as base!).
-  # Alternative: "google/gemma-4-E4B-it" or "unsloth/gemma-4-E4B-it-unsloth-bnb-4bit" (QLoRA).
-  base_model: "unsloth/gemma-4-E4B-it"
+  # Recommended: run p-e-w/heretic on google/gemma-4-E4B-it (Apache 2.0) BEFORE SFT
+  # via `bash Finetune/scripts/run_heretic.sh`. Subsequent BF16 LoRA SFT heals any
+  # tiny KL divergence while keeping refusal suppression intact.
+  # If this local directory has no .safetensors yet, train_sft.py automatically
+  # falls back to `fallback_base_model` below.
+  # (Do NOT use HauhauCS GGUF-only repo as base!)
+  base_model: "Finetune/models/gemma-4-E4B-it-heretic"
+  fallback_base_model: "unsloth/gemma-4-E4B-it"
   max_seq_length: 8192
   # False = BF16 LoRA (~16-17 GB VRAM on RTX 4090, cleaner gradients for Arabic morphology).
   # True  = 4-bit QLoRA (~10-12 GB VRAM, more headroom if batch size or context grows).
@@ -92,10 +98,10 @@ dpo:
   bf16: true
 
 export:
-  merged_bf16_dir: "Finetune/outputs/subloc-gemma4-e4b-merged-bf16"
-  bf16_gguf: "Finetune/models/subloc-gemma4-e4b-bf16.gguf"
-  imatrix_corpus: "Finetune/data/processed/calibration_multilingual_subs.txt"
-  imatrix_file: "Finetune/models/subloc-gemma4-e4b.imatrix.gguf"
+  merged_bf16_dir: "Finetune/outputs/sft_merged_bf16"
+  bf16_gguf: "Finetune/outputs/subloc-gemma4-e4b-bf16.gguf"
+  imatrix_corpus: "Finetune/outputs/imatrix_calib.txt"
+  imatrix_file: "Finetune/outputs/subloc-gemma4-e4b.imatrix"
   quantizations:
     - name: "Q4_K_M"
       outfile: "Finetune/models/subloc-gemma4-e4b-Q4_K_M.gguf"
@@ -104,5 +110,5 @@ export:
       output_tensor_type: "q8_0"
     - name: "Q6_K"
       outfile: "Finetune/models/subloc-gemma4-e4b-Q6_K.gguf"
-      token_embedding_type: null
-      output_tensor_type: null
+      token_embedding_type: "q8_0"
+      output_tensor_type: "q8_0"
