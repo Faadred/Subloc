@@ -75,7 +75,10 @@ All four checks must pass before committing.
 
 ## Status (2027-01-01)
 
-**v0.3.0 ready on `dev`** (not yet merged/released):
+**v0.4.0** (merged to `main` from `dev`):
+- `Subloc-Gemma4-E4B` default on Hugging Face (`Faadred/Subloc-Gemma4-E4B`), `TranslatorDialog`, `v3` prompt,
+  `WhatsNewDialog`, Library Poster Cards + multi-season drill-down + opt-in posters, additional `.subloc.srt`,
+  single-file default export, and `Finetune/` workspace.
 - Default speech recognition switched to **TinyASR** (`subloc/tinyasr.py` + `vendor/tinyasr/tinyasr.dll`, Apache-2.0,
   built by `tools/fetch_vendor.py`, bundled in installer): fast CPU inference (96-min film in ~70s, 0 VRAM),
   multi-window `tinylid` language detection, common packs pre-installed in Setup (~0.24 GB), extra languages

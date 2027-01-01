@@ -42,7 +42,7 @@
 
 ### الحالة
 
-الإصدار 0.3.0 لنظام ويندوز: نزّل المثبّت من صفحة [الإصدارات](https://github.com/Faadred/Subloc/releases) وشغّله،
+الإصدار 0.4.0 لنظام ويندوز: نزّل المثبّت من صفحة [الإصدارات](https://github.com/Faadred/Subloc/releases) وشغّله،
 وبعدها تصلك التحديثات من داخل البرنامج.
 طريقة التشغيل من الشيفرة والتفاصيل التقنية (بما فيها مساحة عمل [`Finetune/`](Finetune/README.md) لمن يهتم بالضبط الدقيق لنموذج ترجمة محلي متخصّص مثل Gemma 4 E4B) في القسم الإنجليزي أدناه.
 
@@ -62,7 +62,7 @@ Built first for **Arabic** viewers to watch their favorite shows, movies and ani
 they were made in — and designed so anyone can use it: subtitles can be made in any of 17 languages
 (Arabic, English, Spanish, French, German, Japanese, Korean, Chinese, Hindi, Thai and more).
 
-> **Status:** version 0.3.0 for Windows: get the installer from
+> **Status:** version 0.4.0 for Windows: get the installer from
 > [Releases](https://github.com/Faadred/Subloc/releases); after that, updates come from inside the app.
 
 ## What it does
