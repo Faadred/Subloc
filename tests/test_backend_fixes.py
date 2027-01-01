@@ -136,6 +136,7 @@ def test_burn_maps_requested_audio_track(monkeypatch, tmp_path, audio_track):
     out = tmp_path / "out.mp4"
     captured = {}
 
+    monkeypatch.setattr(burn, "_bin", lambda name: name)
     monkeypatch.setattr(burn, "probe", lambda p: SimpleNamespace(duration=10.0, width=1280, height=720))
     monkeypatch.setattr(burn, "_encoders", lambda: [["-c:v", "libx264"]])
     monkeypatch.setattr(burn, "write_ass", lambda *a, **k: None)
