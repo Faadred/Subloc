@@ -48,7 +48,9 @@ All four checks must pass before committing.
   `service` (no-window layer: app settings, jobs, JSON reports; used by `cli` and `mcp_server`) · `busy`
   (one GPU job at a time across window, CLI and agents: OS file lock) · `cli` · `mcp_server` (MCP over stdio,
   protocol hand-written, no extra packages).
-- UI (`subloc/ui`): `models_dialog` (Find more models) · `app` (main window: wiring, job, player, export) + its parts `home_ctl` (recent list),
+- UI (`subloc/ui`): `models_dialog` (Find more models) · `translator_dialog` (Built-in vs External server,
+  context limits, API key, dialogue context, instructions, advanced temperature/system prompt, engine updates) ·
+  `app` (main window: wiring, job, player, export) + its parts `home_ctl` (recent list),
   `library_ctl` (scans, watching), `queue_ctl` (queue, busy lock, power, notifications) · `pages` (Home, Job,
   Queue, Settings + About) · `library_page` · `widgets` (incl. Banner, Toast) · `icons` (Lucide SVGs in
   `assets/icons`, recoloured) · `shortcuts` (one list: keys + F1 window) · `intro` · `lines` · `player` (libmpv) ·
@@ -86,6 +88,30 @@ All four checks must pass before committing.
 - Fixed `_restore()` signal-reentrancy bug that overwrote `parallel`, `glossary`, and `voices` on startup.
 - Added **Redo** menu on finished videos (`Re-translate only`, `Listen & translate again` with TinyASR/Whisper,
   `Choose tracks & start over`).
+- **Backend, CI & engine fixes:** split `.github/workflows/ci.yml` steps, `llama._check` CUDA PATH fix,
+  `BuiltinEngine` log handle + lock + `use_gpu=False` fix (plus clamping), `burn.py` `audio_track`, `TinyASR`
+  cancel threading, server-agnostic `llm.py` with optional Bearer `api_key` and error scrubbing (incl.
+  `list_models`).
+- **Unified `config.json` & single-instance:** one-time migration from `QSettings` into `config.json`;
+  `service.py` is free of `PySide6` (GUI, CLI, and MCP share one config); single-instance support via
+  `QLocalServer`/`QLocalSocket` hands extra files opened from Explorer to the running window.
+- **UI & RTL polish:** `StageBox`/`QueueDelegate`/`LineDelegate` `AlignAbsolute`, `check-dark.svg` checkboxes,
+  `chevron-up.svg` spinboxes, RTL `menu-indicator`, non-clipping `LineEditor` with `Ctrl+Enter`/`Esc` shortcuts
+  and built-in player `_play_from` (`Play from here`), `FitCombo` anti-elision popups, `TopBar` active-video
+  pill, `JobPage` Back button + line search/filter (incl. untranslated) + `Shift subtitle timing` (`±s`) +
+  optional per-video `video_note`, `StyleDialog` cached resize + numeric slider labels + target-aware font
+  system, `SetupWizard` preserving `speech_model`, and `LinesView` resetting `editing_id` on model reset.
+- **New `subloc/ui/translator_dialog.py` (`TranslatorDialog`):** single dialog to switch Built-in vs External
+  server (preserving `server_url` when saving built-in), pick local models, set context limit (`4K–32K` with
+  total hint), GPU/CPU, parallel requests, `llama.cpp` updates, optional API key (show/hide), dialogue context
+  presets/custom, extra translation instructions, and collapsible Temperature + System prompt (`{src}`/`{tgt}`
+  placeholders). Clamps corrupt config fields and scrubs API key in test errors.
+- **Upgraded `v3` translation prompt (`subloc/translate.py` + `subloc/langs.py`):** completeness-first Rule #1,
+  Netflix/Prime natural Arabic, full foreign proper-noun Arabization, removed per-line `max_chars` & length-cap
+  cues that caused 4B truncations, deduplicated Arabic letter rule, conditional `has_asr`/`has_special_kinds`/
+  `continues` + `SOV_LANGS`. Verified across Italian + English podcast + 880-line English movie.
+- **New `Finetune/` workspace:** `Finetune/README.md`, `Finetune/RESEARCH_REPORT.md`, starter configs, and
+  schema validator script for future Gemma 4 E4B subtitle-model specialization.
 
 ## Status (2026-11-02)
 

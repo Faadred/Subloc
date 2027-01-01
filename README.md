@@ -14,12 +14,15 @@
 ### ماذا يفعل؟
 
 - **يستمع ويكتب بسرعة فائقة:** يعمل افتراضيًا بمحرك **TinyASR** على المعالج (أسرع بعشرات الأضعاف من الزمن الحقيقي ودون استهلاك ذاكرة بطاقة الرسوميات، نحو 35 ميغابايت لكل لغة إضافية). ويمكنك في أي وقت اختيار **Whisper** (`large-v3`، `medium`، `small`) من الشاشة الرئيسية أو الإعدادات.
-- **يترجم بفهم للسياق:** يترجم المشهد كاملًا لا السطر وحده باستخدام **Gemma4-E4B** المدمج افتراضيًا (يعمل مباشرة دون LM Studio أو Ollama)، ولا يمسّ التوقيت أبدًا.
+- **يترجم بفهم للسياق وبصياغة كاملة وطبيعية:** يترجم المشهد كاملًا لا السطر وحده باستخدام **Gemma4-E4B** المدمج افتراضيًا (يعمل مباشرة دون LM Studio أو Ollama)، ولا يمسّ التوقيت أبدًا. موجّه الترجمة المحدّث ينتج ترجمة كاملة ووفية بأسلوب منصّات البث الطبيعية دون حذف أي جملة أو عبارة، مع تعريب الأسماء والأماكن وأسماء الأعمال الأجنبية تعريبًا سليمًا.
+- **إعدادات المترجم في مكان واحد:** من **إعدادات المترجم** يمكنك التبديل مباشرة بين المحرّك المدمج (`llama.cpp`) والخادم الخارجي (LM Studio أو Ollama أو أي خادم متوافق مع OpenAI مع مفتاح API اختياري)، وضبط حد السياق (`4K–32K`)، والطلبات المتوازية، والمعالج/بطاقة الرسوميات (GPU/CPU)، ونافذة سياق الحوار، وتعليمات ترجمة إضافية، وخيارات متقدمة لدرجة الحرارة وموجّه النظام، وتحديث `llama.cpp` — دون إعادة تشغيل الإعداد.
+- **ملاحظة سياق اختيارية قبل البدء:** يمكنك إضافة ملاحظة اختيارية لكل فيديو (مثل النوع، النبرة، العلاقات أو أسماء الشخصيات) لتوجيه الترجمة قبل انطلاقها.
 - **ميزات إضافية عند الطلب فقط:** من الإعدادات ← **ميزات إضافية** (معطّلة افتراضيًا ولا تُنزَّل إلا إذا طلبتها): توحيد كتابة الأسماء في كل الحلقات، وتمييز المتحدثين وأصواتهم (رجل/امرأة) وتحديد لمن يُوجَّه الكلام («أنت» لرجل، «أنتي» لامرأة، «أنتم» لمجموعة؛ المؤنث بياء ظاهرة).
 - **لا يفوته الهمس:** يستمع مرة ثانية، بصوت مرفوع، إلى الكلام الهادئ الذي لم يُكتب في المرة الأولى (مع TinyASR وWhisper).
 - **يستفيد من الترجمة الموجودة:** إن كان في الملف ترجمة (إنجليزية مثلًا) يترجمها مباشرة، فيكون أسرع وبتوقيت احترافي.
 - **يتعامل مع الملفات الحقيقية:** عدة مسارات صوتية، مقاطع بلغات مختلطة (عبر Whisper)، ملفات تالفة، ومجلدات مواسم كاملة.
-- **تستطيع التصحيح والإعادة:** انقر أي سطر لتعديله أو إعادة ترجمته أو لتقول لمن يُوجَّه، وغيّر اسم شخصية مرة واحدة فيتغيّر في كل مكان. كما يمكنك من زر **إعادة** في الفيديو المكتمل إعادة الترجمة فقط أو إعادة الاستماع بـ TinyASR أو Whisper.
+- **تستطيع التصحيح والإعادة والمراجعة بسهولة:** ابحث في الأسطر وصفِّها (بما في ذلك تصفية الأسطر غير المترجمة)، وانقر أي سطر لتعديله مباشرة (`Ctrl+Enter` للحفظ و`Esc` للإلغاء) أو **شغّل من هنا** داخل مشغّل البرنامج أو أعد ترجمته أو حدّد لمن يُوجَّه. يمكنك أيضًا **إزاحة توقيت الترجمة** بالثواني (`±`) لجميع الأسطر، وتغيير اسم شخصية مرة واحدة فيتغيّر في كل مكان، والرجوع مباشرة إلى الفيديو النشط من الشريط العلوي. كما يتيح زر **إعادة** في الفيديو المكتمل إعادة الترجمة فقط أو إعادة الاستماع بـ TinyASR أو Whisper.
+- **نسخة واحدة وإعدادات موحّدة:** فتح ملفات إضافية من مستكشف الملفات يسلّمها مباشرة إلى النافذة المفتوحة، وتشترك الواجهة وسطر الأوامر وخادم MCP في ملف إعدادات واحد (`config.json`).
 - **بالشكل الذي تريده:** أنماط للترجمة مع معاينة دقيقة، ومشغّل داخل البرنامج، وتصدير فيديو بترجمة مدمجة للهاتف والتلفاز.
 - **بواجهة عربية كاملة** من اليمين إلى اليسار، أو بالإنجليزية.
 - **يحدّث نفسه:** من الإعدادات ← البحث عن تحديثات، يُنزَّل الإصدار الجديد ويُتحقَّق منه ويُثبَّت، ثم يفتح البرنامج من جديد.
@@ -38,7 +41,7 @@
 
 الإصدار 0.3.0 لنظام ويندوز: نزّل المثبّت من صفحة [الإصدارات](https://github.com/Faadred/Subloc/releases) وشغّله،
 وبعدها تصلك التحديثات من داخل البرنامج.
-طريقة التشغيل من الشيفرة والتفاصيل التقنية في القسم الإنجليزي أدناه.
+طريقة التشغيل من الشيفرة والتفاصيل التقنية (بما فيها مساحة عمل [`Finetune/`](Finetune/README.md) لمن يهتم بالضبط الدقيق لنموذج ترجمة محلي متخصّص مثل Gemma 4 E4B) في القسم الإنجليزي أدناه.
 
 **الرخصة:** مفتوح المصدر بموجب GPL-3.0.
 
@@ -62,16 +65,17 @@ they were made in — and designed so anyone can use it: subtitles can be made i
 ## What it does
 
 - **Listens and writes, fast** — uses **TinyASR** by default on the processor (dozens of times faster than real time, zero GPU memory, ~35 MB per extra language; common languages installed in Setup). Switch to **Whisper** (`large-v3`, `medium`, `small`) anytime in Home or Settings for maximum accuracy on noisy audio, Tagalog, or mixed-language videos.
-- **Translates with context** — runs **Gemma4-E4B** built in by default (~5.3 GB, standalone — no LM Studio or Ollama needed), translating whole scenes without touching timing.
+- **Translates with context — complete and natural** — runs **Gemma4-E4B** built in by default (~5.3 GB, standalone — no LM Studio or Ollama needed), translating whole scenes without touching timing. The upgraded translation prompt prioritizes complete, faithful, natural streaming-style subtitles with no dropped clauses and proper Arabization of foreign names, places, and titles.
+- **Translator settings in one place** — open **Translator settings** anytime without re-running Setup to switch between the **Built-in** engine (`llama.cpp`) and an **External server** (LM Studio, Ollama, or any OpenAI-compatible server with an optional API key), configure context limit (`4K–32K`), parallel requests, GPU/CPU, dialogue context window, extra translation instructions, advanced temperature and system prompt, and `llama.cpp` updates.
+- **Optional per-video context note** — add a brief context note before starting a video (genre, tone, character names, or relationships) to steer the translation.
 - **Optional Extra features** — neatly tucked under Settings → **Extra features** (all off by default, voice models downloaded only when you ask): consistent character names across episodes, speaker and man/woman voice detection, and listener choice so "you" comes out right in Arabic («هل أنت مستعد؟» to a man, «هل أنتي مستعدة؟» to a woman, «هل أنتم مستعدون؟» to a group — feminine with a visible ي).
 - **Doesn't miss whispers** — quiet speech the first pass skipped is listened to again, louder (with both TinyASR and Whisper).
 - **Uses existing subtitles** — if the file already has subtitles (say, English), it translates those
   instead: faster, with professional timing.
 - **Handles real-world files** — several audio tracks, mixed-language videos (with Whisper), damaged downloads (timing
   stays right, you get a warning), whole season folders.
-- **Lets you fix and redo things** — click any line to edit it, translate it again, or say who it's spoken to (a
-  man, a woman, several people); rename a character once and every line follows. Finished videos also have a
-  **Redo** menu to re-translate only, re-listen with TinyASR or Whisper, or pick tracks and start over.
+- **Review, fix, and redo easily** — search and filter lines (including untranslated lines), click any line to edit inline (`Ctrl+Enter` to save, `Esc` to cancel), jump straight into the built-in player with **Play from here**, **Shift subtitle timing** (`±` seconds), re-translate, or set who it's spoken to; rename a character once and every line follows. A top-bar pill jumps back to the active video anytime. Finished videos also have a **Redo** menu to re-translate only, re-listen with TinyASR or Whisper, or pick tracks and start over.
+- **Single-instance & unified settings** — opening extra files from Explorer hands them to the already-running window; GUI, CLI, and MCP share one unified `config.json`.
 - **Looks the way you want** — subtitle styles with an exact preview; play inside the app, or burn the
   subtitles into a new video for phones and TVs.
 - **Speaks your language** — English and Arabic interface (full right-to-left layout).
@@ -185,7 +189,8 @@ or talking to the translator server *you* configure.
 ## Contributing
 
 Bug reports and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). Design notes and the
-roadmap are in [PLAN.md](PLAN.md).
+roadmap are in [PLAN.md](PLAN.md). Interested in fine-tuning a specialized local subtitle model (e.g.
+Gemma 4 E4B)? See [`Finetune/`](Finetune/README.md).
 
 ## License
 

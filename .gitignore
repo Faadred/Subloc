@@ -51,3 +51,16 @@ thumbs/
 # Build output (tools/build.py)
 /build/
 /dist/
+
+# Fine-tuning working data, checkpoints, and exports (never commit raw corpora or weights)
+Finetune/data/raw/*
+!Finetune/data/raw/.gitkeep
+Finetune/data/processed/*
+!Finetune/data/processed/.gitkeep
+Finetune/data/eval/*
+!Finetune/data/eval/.gitkeep
+Finetune/models/*
+!Finetune/models/.gitkeep
+Finetune/checkpoints/
+Finetune/outputs/*
+!Finetune/outputs/.gitkeep
