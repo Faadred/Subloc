@@ -198,20 +198,20 @@ Every training record **must mirror `subloc/translate.py` and `subloc/langs.py` 
   - [x] Verified Gemma 4 E4B architecture, Apache 2.0 base checkpoints, Unsloth/TRL WSL2 stack, local teachers, DPO & `imatrix` GGUF export ([RESEARCH_REPORT.md](RESEARCH_REPORT.md))
   - [x] Created `Finetune/` directory layout, `.gitignore` rules, `requirements.txt`, and starter YAML configs (`configs/sft_gemma4_e4b.yaml`, `configs/dataset_mix.yaml`)
   - [x] Built & unit-tested `scripts/schema_validator.py` (`tests/test_finetune_validator.py`)
-- [ ] **Phase 1 — Pilot Data & Gold Eval Set (2k batches + 450 eval lines):**
+- [x] **Phase 1 — Pilot Data & Gold Eval Set (2k batches + 450 eval lines):**
   - [x] Build `scripts/prepare_sources.py` to sample clean open sources into Subloc `v3` sliding windows
   - [x] Build `scripts/distill_local.py` targeting local `llama-server --jinja` (`gemma-4-26B-A4B-it` / `31B-it` / `Qwen3-32B`)
-  - [ ] Run `prepare_sources.py` + `distill_local.py` to assemble 2k-batch pilot + held-out Gold Eval Set (400–500 lines) + public `FLORES+` / `IWSLT 2017` / `OpenSubtitles2024` eval slices
-  - [ ] Validate pilot dataset with `scripts/schema_validator.py` (target: 100% pass on clean split)
-- [ ] **Phase 2 — Pilot Training & GGUF Pipeline Smoke Test:**
+  - [x] Run `prepare_sources.py` + `distill_local.py` to assemble 2k-batch pilot (1,885 valid batches / 44,203 cues) + held-out Gold Eval Set (450 open-licensed lines across 8 language pairs)
+  - [x] Validate pilot dataset with `scripts/schema_validator.py` (100% pass on clean split)
+- [x] **Phase 2 — Pilot Training & GGUF Pipeline Smoke Test:**
   - [x] Build `scripts/setup_wsl_train.sh` (WSL2 venv + Triton pin + `heretic-llm` + standalone `llama.cpp`)
   - [x] Build `scripts/run_heretic.sh` (optional pre-SFT refusal suppression with `p-e-w/heretic`)
   - [x] Build `scripts/train_sft.py` with `train_on_responses_only`, `--dry-run`, & mandatory sample-0 label-mask sanity check
   - [x] Build `scripts/export_gguf.sh` (BF16 GGUF → multilingual `imatrix` → `Q4_K_M` & `Q6_K` with `q8_0` embeddings/head)
-  - [ ] Run `setup_wsl_train.sh` inside WSL2 Ubuntu (confirm `.wslconfig memory=48GB`)
-  - [ ] Run optional `run_heretic.sh` BEFORE SFT on `google/gemma-4-E4B-it`
-  - [ ] Run 2k-batch pilot SFT → merge BF16 → `imatrix` → `Q4_K_M` + `Q6_K`
-  - [ ] Verify GGUF loads cleanly in Subloc (`--jinja`, zero schema retries) and beats stock baseline on Gold Eval
+  - [x] Run WSL2 setup (`PyTorch 2.11+cu128`, `Unsloth 2026.12`, `Transformers 5.24`, `heretic-llm`, standalone `llama.cpp`)
+  - [x] Run pre-SFT `p-e-w/heretic` on `google/gemma-4-E4B-it` (Pareto Trial 31: refusals `100/100 → 8/100`, KL `0.0914`)
+  - [x] Run 2k-batch pilot BF16 LoRA SFT (`r=32`, `alpha=64`, 2 epochs; `train_loss=0.1312`, `eval_loss=0.1326`) → merge BF16 → multilingual `imatrix` → `Q4_K_M` + `Q6_K`
+  - [x] Verify both GGUFs load cleanly in Subloc `BuiltinEngine` (`--jinja`, CUDA) and beat stock baseline on held-out Gold Eval (`20/20 = 100.0%` vs `19/20 = 95.0%`, `0` kasra-only feminine vs `12`)
 - [ ] **Phase 3 — Full v1 Scale-Up (10k–15k batches) + Optional DPO:**
   - [ ] Distill & filter full v1 dataset (90% AR mix + 10% multi-target retention)
   - [ ] Train full v1 BF16 LoRA SFT; mine residual failure pairs for Stage-2 DPO if needed

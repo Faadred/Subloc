@@ -349,11 +349,13 @@ def run_training(
         eval_rows = load_jsonl_messages(eval_path)
 
     # Lazy GPU/Unsloth imports so `--dry-run` works on Windows/CI without training deps.
+    # Import `unsloth` FIRST so it patches `trl`, `transformers`, and `peft` cleanly.
+    from unsloth import FastModel  # noqa: I001
+    from unsloth.chat_templates import get_chat_template, train_on_responses_only
+
     import torch
     from datasets import Dataset
     from trl import SFTConfig, SFTTrainer
-    from unsloth import FastModel
-    from unsloth.chat_templates import get_chat_template, train_on_responses_only
 
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA GPU is required for training (use --dry-run to validate config without a GPU).")
@@ -376,6 +378,15 @@ def run_training(
         load_in_4bit=bool(model_cfg.get("load_in_4bit", False)),
         full_finetuning=False,
     )
+
+    # Preserve the base checkpoint's official chat_template.jinja (supports llama-server --jinja
+    # `reasoning_effort="none"` / `enable_thinking`) before Unsloth's `get_chat_template("gemma-4")`
+    # swaps in its training-time template.
+    original_chat_template_file: Path | None = None
+    base_dir = Path(base_model)
+    if base_dir.is_dir() and (base_dir / "chat_template.jinja").is_file():
+        original_chat_template_file = base_dir / "chat_template.jinja"
+    original_chat_template: str | None = getattr(tokenizer, "chat_template", None)
 
     tokenizer = get_chat_template(tokenizer, chat_template=str(tmpl_cfg["name"]))
 
@@ -495,6 +506,22 @@ def run_training(
 
     print(f"Saving merged BF16 safetensors -> {merged_dir}")
     model.save_pretrained_merged(str(merged_dir), tokenizer, save_method="merged_16bit")
+
+    # Restore official Gemma 4 chat_template.jinja in the merged export so `convert_hf_to_gguf.py`
+    # embeds a template that honors `llama-server --jinja` `reasoning_effort="none"`.
+    if original_chat_template_file is not None or original_chat_template:
+        merged_jinja = merged_dir / "chat_template.jinja"
+        if original_chat_template_file is not None:
+            merged_jinja.write_text(original_chat_template_file.read_text(encoding="utf-8"), encoding="utf-8")
+        elif original_chat_template:
+            merged_jinja.write_text(str(original_chat_template), encoding="utf-8")
+        tok_cfg_path = merged_dir / "tokenizer_config.json"
+        if tok_cfg_path.is_file():
+            tok_cfg = json.loads(tok_cfg_path.read_text(encoding="utf-8"))
+            if isinstance(tok_cfg, dict) and "chat_template" in tok_cfg:
+                tok_cfg.pop("chat_template", None)
+                tok_cfg_path.write_text(json.dumps(tok_cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        print(f"Restored official Gemma 4 chat_template.jinja -> {merged_jinja}")
 
     summary = {
         "run_name": run_cfg.get("name"),
