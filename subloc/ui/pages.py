@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLayout,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMenu,
@@ -436,6 +437,7 @@ class SegControl(QFrame):
 
 
 class JobPage(QWidget):
+    back = Signal()
     start = Signal()
     stop = Signal()
     play = Signal()  # play/pause inside the app
@@ -445,6 +447,7 @@ class JobPage(QWidget):
     edit_style = Signal()
     export = Signal(str)  # "ass" | "srt_as" | "burn"
     redo = Signal(str)  # "retranslate" | "retranscribe:<model>" | "ready"
+    shift_timing = Signal()
     seek = Signal(float)
     name_clicked = Signal(str)
 
@@ -461,6 +464,16 @@ class JobPage(QWidget):
         left.setContentsMargins(20, 18, 20, 18)
         left.setSpacing(12)
         head = QHBoxLayout()
+        head.setSpacing(8)
+        self.back_btn = QPushButton()
+        self.back_btn.setObjectName("ghost")
+        self.back_btn.setIcon(QIcon(str(t.FONTS_DIR.parent / ("chevron-right.svg" if rtl() else "chevron-left.svg"))))
+        self.back_btn.setIconSize(QSize(16, 16))
+        self.back_btn.setFixedSize(30, 30)
+        self.back_btn.setToolTip("Back to Home")
+        self.back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.back_btn.clicked.connect(self.back.emit)
+        head.addWidget(self.back_btn)
         self.title = label("", "title")
         self.title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.meta = label("", "mono")
@@ -543,6 +556,8 @@ class JobPage(QWidget):
         rmenu.addAction("Listen & translate again · Best (Whisper)", lambda: self.redo.emit("retranscribe:large-v3"))
         rmenu.addSeparator()
         rmenu.addAction("Choose tracks & start over", lambda: self.redo.emit("ready"))
+        rmenu.addSeparator()
+        rmenu.addAction("Shift subtitle timing…", self.shift_timing.emit)
         self.redo_btn.setMenu(rmenu)
         self.redo_btn.setProperty("menu", True)
         self.eta = label("", "muted")
@@ -588,6 +603,25 @@ class JobPage(QWidget):
         line.setFixedHeight(1)
         line.setStyleSheet(f"background: {t.LINE};")
         right.addWidget(line)
+        self.filter_bar = QFrame()
+        self.filter_bar.setStyleSheet(f"QFrame {{ background: {t.SURFACE}; border-bottom: 1px solid {t.LINE}; }}")
+        fbar = QHBoxLayout(self.filter_bar)
+        fbar.setContentsMargins(12, 8, 12, 8)
+        fbar.setSpacing(8)
+        self.search_box = QLineEdit()
+        self.search_box.setPlaceholderText("Search lines…")
+        self.search_box.setClearButtonEnabled(True)
+        self.search_box.addAction(icons.icon("search", t.MUTED), QLineEdit.ActionPosition.LeadingPosition)
+        self.search_box.textChanged.connect(self._apply_filter)
+        self.untranslated_btn = QPushButton("Untranslated")
+        self.untranslated_btn.setObjectName("chip")
+        self.untranslated_btn.setCheckable(True)
+        self.untranslated_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.untranslated_btn.setVisible(False)
+        self.untranslated_btn.toggled.connect(self._apply_filter)
+        fbar.addWidget(self.search_box, 1)
+        fbar.addWidget(self.untranslated_btn)
+        right.addWidget(self.filter_bar)
         self.lines = LinesModel()
         self.view = LinesView(self.lines)
         self.mode.changed.connect(self._set_mode)
@@ -618,6 +652,28 @@ class JobPage(QWidget):
         self.lines.mode = mode
         self.view.doItemsLayout()
         self.view.viewport().update()
+
+    def _apply_filter(self, *_args: object) -> None:
+        if hasattr(self.lines, "set_filter"):
+            self.lines.set_filter(self.search_box.text(), self.untranslated_btn.isChecked())  # type: ignore[attr-defined]
+        self.update_filter_ui()
+
+    def update_filter_ui(self) -> None:
+        untranslated = (
+            int(self.lines.untranslated_count()) if hasattr(self.lines, "untranslated_count") else 0  # type: ignore[attr-defined]
+        )
+        self.untranslated_btn.setVisible(untranslated > 0 or self.untranslated_btn.isChecked())
+
+    def reset_filter(self) -> None:
+        self.search_box.blockSignals(True)
+        self.untranslated_btn.blockSignals(True)
+        self.search_box.clear()
+        self.untranslated_btn.setChecked(False)
+        self.search_box.blockSignals(False)
+        self.untranslated_btn.blockSignals(False)
+        if hasattr(self.lines, "set_filter"):
+            self.lines.set_filter("", False)  # type: ignore[attr-defined]
+        self.update_filter_ui()
 
     # ---------- states
 
@@ -815,7 +871,9 @@ class QueueDelegate(QStyledItemDelegate):
         x = r.left() + 150  # names in one column whatever the status (pill sits left or right of it)
         p.setFont(t.font(10, QFont.Weight.Medium))
         p.setPen(QColor(t.TEXT))
-        lead = Qt.AlignmentFlag.AlignRight if mirrored else Qt.AlignmentFlag.AlignLeft
+        lead = (
+            Qt.AlignmentFlag.AlignRight if mirrored else Qt.AlignmentFlag.AlignLeft
+        ) | Qt.AlignmentFlag.AlignAbsolute
         p.drawText(QRect(x, r.top() + 8, name_w, 22), lead | Qt.AlignmentFlag.AlignVCenter,
                    p.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, name_w))  # fmt: skip
         if detail:
@@ -944,7 +1002,7 @@ class SettingsPage(QWidget):
         for n in range(1, MAX_PARALLEL + 1):
             self.parallel.addItem(tr("{n} at once  (recommended)" if n == 2 else "{n} at once", n=n), n)
         self.parallel.currentIndexChanged.connect(lambda *_: self.changed.emit())
-        row("Translation speed", "Requests sent to LM Studio at the same time. More is faster only if your "
+        row("Translation speed", "Requests sent to the translator at the same time. More is faster only if your "
             "graphics card has free memory.", self.parallel)  # fmt: skip
         style = QPushButton("Change…")
         style.setIcon(icons.icon("palette", t.TEXT))

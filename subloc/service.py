@@ -9,7 +9,7 @@ share.
 """
 
 import glob
-import json
+import inspect
 import threading
 import time
 import uuid
@@ -65,33 +65,32 @@ class Settings:
 
 
 def settings() -> Settings:
-    """The app's current choices (config.json + the window's saved settings)."""
+    """The app's current choices (config.json)."""
     cfg = Config.load()
-    st = Settings(asr_model=cfg.speech_model, provider=cfg.provider, server_url=cfg.server_url,
-                  builtin_model=cfg.builtin_model_path() if cfg.provider == "builtin" else None)  # fmt: skip
+    style = DEFAULT
+    if isinstance(cfg.style, dict):
+        try:
+            style = SubStyle.from_dict(cfg.style)
+        except (ValueError, TypeError, KeyError):
+            style = DEFAULT
     try:
-        from PySide6.QtCore import QSettings
-
-        q = QSettings("Subloc", "Subloc")
-
-        def val(k: str) -> str | None:
-            v = q.value(k)
-            return None if v in (None, "", "@Invalid()") else str(v)
-
-        st.target = val("target") or st.target
-        st.source = val("source")
-        st.asr_model = val("speech") or st.asr_model
-        st.llm_model = val("model")
-        st.parallel = max(1, min(4, int(val("parallel") or 2)))
-        st.glossary = (val("glossary") or "false").lower() == "true"
-        st.voices = (val("voices") or "false").lower() == "true"
-        st.scene_pass = (val("scene_pass") or "false").lower() == "true"
-        raw = val("style")
-        style = SubStyle.from_dict(json.loads(raw)) if raw else DEFAULT
-        st.style = None if style == DEFAULT else style
-    except Exception:  # no saved window settings (or unreadable): config.json and defaults
-        pass
-    return st
+        parallel = max(1, min(4, int(cfg.parallel if cfg.parallel is not None else 2)))
+    except (ValueError, TypeError):
+        parallel = 2
+    return Settings(
+        target=cfg.target or "ar",
+        source=cfg.source or None,
+        asr_model=cfg.speech_model or "tinyasr",
+        llm_model=cfg.llm_model or None,
+        parallel=parallel,
+        glossary=bool(cfg.glossary),
+        voices=bool(cfg.voices),
+        scene_pass=bool(cfg.scene_pass),
+        style=None if style == DEFAULT else style,
+        provider=cfg.provider,
+        server_url=cfg.server_url,
+        builtin_model=cfg.builtin_model_path() if cfg.provider == "builtin" else None,
+    )
 
 
 def style_named(name: str | None, st: Settings) -> SubStyle | None:
@@ -494,7 +493,11 @@ def submit_burn(jobs: Jobs, video: Path, st: Settings, style: SubStyle | None, o
         def progress(f: float) -> None:
             job.progress = job.videos[0].progress = f
 
-        burn(video, proj.cues, style or DEFAULT, target, dest, progress, job.cancel)
+        audio_track = int(proj.meta.get("source", {}).get("audio", 0) or 0)
+        if "audio_track" in inspect.signature(burn).parameters:
+            burn(video, proj.cues, style or DEFAULT, target, dest, progress, job.cancel, audio_track=audio_track)  # type: ignore[call-arg]
+        else:
+            burn(video, proj.cues, style or DEFAULT, target, dest, progress, job.cancel)
         job.videos[0].status, job.videos[0].files = "done", [str(dest)]
         job.result = {"output": str(dest)}
 

@@ -62,6 +62,8 @@ AR: dict[str, str] = {
     "Settings": "الإعدادات",
     "Checking translator…": "جارٍ التحقق من المترجم…",
     "Translator ready · {model}": "المترجم جاهز · {model}",
+    "Translator server isn't running — start its server": "خادم المترجم لا يعمل — شغّل الخادم",
+    "Translator server is on — load a model": "خادم المترجم يعمل — حمّل نموذجًا",
     "LM Studio isn't running — start its server": "LM Studio لا يعمل — شغّل الخادم",
     "LM Studio is on — load a model": "LM Studio يعمل — حمّل نموذجًا",
     "The translator isn't reachable — check Settings": "تعذّر الوصول إلى المترجم — راجع الإعدادات",
@@ -125,6 +127,7 @@ AR: dict[str, str] = {
     "Search the library": "البحث في المكتبة",
     "Read the library folders again": "إعادة قراءة مجلدات المكتبة",
     "Back to Home (from a video)": "العودة إلى الرئيسية (من صفحة المقطع)",
+    "Back to Home": "العودة إلى الرئيسية",
     "Space": "مسافة",
     "Close": "إغلاق",
     # ---- settings: animation, about, updates
@@ -375,7 +378,16 @@ AR: dict[str, str] = {
     "Translator address": "عنوان المترجم",
     "Where LM Studio's local server runs. Leave as is unless you changed it.":
         "مكان تشغيل خادم المترجم المحلي. اتركه كما هو ما لم تغيّره.",
+    "Search lines…": "ابحث في الأسطر…",
+    "Shift subtitle timing…": "إزاحة توقيت الترجمة…",
+    "Shift subtitle timing": "إزاحة توقيت الترجمة",
+    "Move all subtitles earlier (negative) or later (positive), in seconds:": "حرّك كل أسطر الترجمة للأمام (سالب) أو للخلف (موجب) بالثواني:",
+    "Shifted subtitles by {s} s": "أُزيحت الترجمة بمقدار {s} ث",
+    "Switch to Whisper": "التبديل إلى Whisper",
+    "TinyASR doesn't support this language option — switch Speech to Whisper.": "لا يدعم TinyASR خيار اللغة هذا — بدّل التعرف على الكلام إلى Whisper.",
     "Translation speed": "سرعة الترجمة",
+    "Requests sent to the translator at the same time. More is faster only if your graphics card has free memory.":
+        "عدد الطلبات المرسلة إلى المترجم في الوقت نفسه. الأكثر أسرع فقط إذا كانت ذاكرة بطاقة الرسوميات كافية.",
     "Requests sent to LM Studio at the same time. More is faster only if your graphics card has free memory.":
         "عدد الطلبات المرسلة في الوقت نفسه. الأكثر أسرع فقط إذا كانت ذاكرة بطاقة الرسوميات كافية.",
     "{n} at once": "{n} في وقت واحد",
