@@ -14,7 +14,7 @@ from .glossary import Glossary
 from .langs import LANGS, NUMBERS_RULE, SOV_LANGS, TARGET_BRIEF, clean_output, lang_name
 from .llm import LMStudio
 from .models import Cue
-from .segment import continuation_flags, max_chars
+from .segment import continuation_flags
 from .voices import has_voices, likely_speaker, listener_choices, roster, scenes, speaker_genders
 
 BATCH = 25
@@ -97,24 +97,24 @@ def default_system_prompt(
         "",
         "Core rules:",
         (
-            "- Translate natural meaning, idioms, and slang into natural spoken dialogue — never translate "
-            "word-for-word or use stiff calques."
+            "- Translate every line completely from start to finish — preserve every clause, detail, fact, and "
+            "nuance. Never summarize, abbreviate, or leave any part of a line untranslated."
+        ),
+        (
+            "- Write natural, idiomatic, grammatically correct spoken dialogue that captures the real meaning "
+            "and idioms — avoid stiff literal calques."
         ),
         (
             "- Match the speaker's tone, emotion, and register (casual, polite, rude, humorous, dramatic), "
             "preserving interruptions or pauses (..., —) naturally."
-        ),
-        (
-            "- Keep subtitles concise and easy to read on screen; stay within each line's max_chars by trimming "
-            "filler words without losing meaning."
         ),
         f"- Output ONLY the translation in {tgt}. Never add notes, brackets, or explanations.",
         f"- {NUMBERS_RULE}",
     ]
     if has_asr:
         lines.append(
-            "- Input comes from speech recognition and may contain minor mishearings or broken punctuation; "
-            "infer the intended spoken meaning from context."
+            "- Input comes from speech recognition and may contain phonetic mishearings, split/merged words, "
+            "or broken punctuation; infer the intended spoken meaning from surrounding context."
         )
     if src == LANGS["mixed"]:
         lines.append('- The speech switches language; each line states its language in "lang".')
@@ -214,7 +214,7 @@ def _user(
     `given` already says that (subloc.addressee: decided over whole scenes)."""
     lines = []
     for c in batch:
-        item: dict = {"id": c.id, "max_chars": max_chars(c, tgt_code), "text": c.text}
+        item: dict = {"id": c.id, "text": c.text}
         if who is not None:
             item["scene"] = who.scene[c.id]
             if speaker := who.speaker(c):
@@ -264,10 +264,10 @@ def _user(
                 f"only where {tgt} grammar requires it.\n"
             )
     parts.append(
-        f"Translate every line below into {tgt}. Return exactly one output item per id, same ids, "
-        f"in the same order. Never merge several ids into one item and never skip an id.\n"
-        f"For each item, first copy the first few words (up to 12 characters) of THAT line's original text into "
-        f'"src", '
+        f"Translate every line below completely into {tgt}. Return exactly one output item per id, same ids, "
+        f"in the same order. Never merge several ids into one item, never skip an id, and translate every "
+        f"clause from start to finish.\n"
+        f'For each item, copy the opening words of THAT line\'s original text into "src", '
         + (
             (
                 'then who the line is spoken to in "to", '
@@ -279,7 +279,7 @@ def _user(
             if who is not None or given is not None
             else ""
         )
-        + 'then write its translation in "text". Each translation must say what its own line says.\n'
+        + 'then write the full, complete translation of that entire line in "text".\n'
         + cont_note
         + "\n"
         + "\n".join(lines)

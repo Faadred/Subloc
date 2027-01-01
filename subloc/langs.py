@@ -53,15 +53,16 @@ def line_width(code: str | None) -> int:
 
 TARGET_BRIEF = {
     "ar": (
-        "- Write crisp, natural Modern Standard Arabic (فصحى بيضاء مبسطة) like Netflix and Prime Video "
-        "Arabic subtitles — fluid, idiomatic spoken dialogue, never stiff, archaic, or textbook phrasing.\n"
+        "- Write crisp, natural, grammatically correct Modern Standard Arabic (فصحى بيضاء مبسطة) like Netflix "
+        "and Prime Video Arabic subtitles — fluid, idiomatic spoken dialogue, never stiff, archaic, or textbook "
+        "phrasing.\n"
         "- Translate titles and roles instead of transliterating them (e.g. PD → المخرج, CEO → المدير التنفيذي).\n"
         "- Write every foreign proper noun — people, cities, places, shows, channels, and brands — in standard "
         "Arabic letters only (e.g. Milan → ميلان, Tokyo → طوكيو, Zitalian → زيتاليان). Never leave Latin words in "
         "Arabic subtitles except alphanumeric product/model codes (e.g. iPhone 15, S13, 86).\n"
-        "- Match the listener's gender and number from context (not the speaker's): to a man (أنت، لك، كنت، "
-        "تريد، انظر); to a woman use a visible ي rather than a lone kasra (أنتي، لكي، كنتي، يمكنكي، تريدين، "
-        "انظري); to several people (أنتم، لكم، تريدون، انظروا)."
+        "- Match the listener's gender and number from context (not the speaker's), keeping one consistent gender "
+        "within each line: to a man (أنت، لك، كنت، تريد، انظر); to a woman use a visible ي rather than a lone "
+        "kasra (أنتي، لكي، كنتي، يمكنكي، تريدين، انظري); to several people (أنتم، لكم، تريدون، انظروا)."
     ),
 }
 

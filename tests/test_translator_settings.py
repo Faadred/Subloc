@@ -246,6 +246,10 @@ def test_default_system_prompt_and_alias():
     p = translate.default_system_prompt("English", "Arabic", "ar")
     assert "English" in p and "Arabic" in p
     assert "Core rules:" in p
+    assert "Translate every line completely from start to finish" in p
+    assert "Never summarize, abbreviate, or leave any part of a line untranslated." in p
+    assert "max_chars" not in p
+    assert "trimming" not in p
     assert "Arabic subtitle style:" in p
     assert "speech recognition" not in p
     assert '"kind": "song"' not in p
@@ -254,6 +258,7 @@ def test_default_system_prompt_and_alias():
 
     p_asr = translate.default_system_prompt("English", "Arabic", "ar", has_asr=True, has_special_kinds=True)
     assert "speech recognition" in p_asr
+    assert "phonetic mishearings" in p_asr
     assert '"kind": "song"' in p_asr and '"kind": "caption"' in p_asr
 
     p_mixed = translate.default_system_prompt("several languages", "Arabic", "ar")
@@ -283,7 +288,9 @@ def test_arabic_prompt_transliterates_all_foreign_proper_nouns():
     prompt = translate.default_system_prompt("English", "Arabic", "ar")
     for source in (brief, prompt):
         assert "Netflix and Prime Video" in source
+        assert "grammatically correct Modern Standard Arabic" in source
         assert "فصحى بيضاء مبسطة" in source
+        assert "keeping one consistent gender within each line" in source
         assert "people" in source
         for noun in ("cities", "places", "shows", "channels", "brands"):
             assert noun in source
@@ -310,6 +317,10 @@ def test_user_prompt_continuation_and_sov_rules():
     no_cont = translate._user([c1, c2], [], [], {1: False, 2: False}, "Japanese", "Arabic", "ar", src_code="ja")
     assert '"continues": true' not in no_cont
     assert "where the verb comes last" not in no_cont
+    assert '"max_chars"' not in no_cont
+    assert "up to 12 characters" not in no_cont
+    assert "Translate every line below completely into Arabic." in no_cont
+    assert 'full, complete translation of that entire line in "text"' in no_cont
 
     # Continuation flag only for a cue outside the batch -> still omitted.
     outside_cont = translate._user([c1, c2], [], [], {99: True}, "Japanese", "Arabic", "ar", src_code="ja")
