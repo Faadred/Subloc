@@ -498,13 +498,17 @@ class TranslatorDialog(QDialog):
         self.adv_btn.setObjectName("ghost")
         self.adv_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.adv_btn.setStyleSheet(
-            f"QPushButton {{ text-align: {'right' if rtl() else 'left'}; font-weight: 600; font-size: 10pt;"
+            f"QPushButton {{ font-weight: 600; font-size: 10pt;"
             f" padding: 4px 0; border: none; background: transparent; color: {t.TEXT}; }}"
             f"QPushButton:hover {{ color: {t.ACCENT}; }}"
         )
         self.adv_btn.setIcon(_chevron_icon(False))
         self.adv_btn.clicked.connect(self._toggle_advanced)
-        outer.addWidget(self.adv_btn)
+        adv_head = QHBoxLayout()
+        adv_head.setContentsMargins(0, 0, 0, 0)
+        adv_head.addWidget(self.adv_btn)
+        adv_head.addStretch()
+        outer.addLayout(adv_head)
 
         self.adv_body = QWidget()
         adv_lay = QVBoxLayout(self.adv_body)
