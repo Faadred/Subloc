@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QObject, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QTextOption
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -40,39 +40,72 @@ class LinesModel(QAbstractListModel):
     def __init__(self):
         super().__init__()
         self.rows: list[Row] = []
+        self._query: str = ""
+        self._untranslated_only: bool = False
+        self._visible: list[int] = []
         self.now_id: int | None = None
         self.mode = "both"  # both | original | translation
         self.rtl = True
         self.working = False  # True while translation runs: empty translation = "Translating…"
 
+    def _compute_visible(self, rows: list[Row]) -> list[int]:
+        q = self._query.strip().casefold()
+        out = []
+        for i, r in enumerate(rows):
+            if self._untranslated_only and r.translation:
+                continue
+            if q and not (
+                q in r.text.casefold() or q in (r.translation or "").casefold() or q in (r.speaker or "").casefold()
+            ):
+                continue
+            out.append(i)
+        return out
+
+    def set_filter(self, query: str = "", untranslated_only: bool = False) -> None:
+        if query == self._query and untranslated_only == self._untranslated_only:
+            return
+        self.beginResetModel()
+        self._query = query
+        self._untranslated_only = untranslated_only
+        self._visible = self._compute_visible(self.rows)
+        self.endResetModel()
+
+    def untranslated_count(self) -> int:
+        return sum(1 for r in self.rows if not r.translation)
+
     def rowCount(self, parent=QModelIndex()) -> int:  # noqa: B008
-        return 0 if parent.isValid() else len(self.rows)
+        return 0 if parent.isValid() else len(self._visible)
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if not index.isValid():
             return None
+        pos = index.row()
+        if pos < 0 or pos >= len(self._visible):
+            return None
+        r = self.rows[self._visible[pos]]
         if role == Qt.ItemDataRole.UserRole:
-            return self.rows[index.row()]
+            return r
         if role == Qt.ItemDataRole.DisplayRole:
-            r = self.rows[index.row()]
             return f"{r.text}\n{r.translation or ''}"
         return None
 
     def set_rows(self, rows: list[Row]) -> None:
         """Update in place when only translations changed (keeps scroll position and editor open)."""
         same_shape = len(rows) == len(self.rows) and all(a.id == b.id for a, b in zip(rows, self.rows, strict=True))
-        if same_shape:
-            changed = [i for i, (a, b) in enumerate(zip(rows, self.rows, strict=True)) if a != b]
+        new_visible = self._compute_visible(rows)
+        if same_shape and new_visible == self._visible:
+            changed = [pos for pos, i in enumerate(self._visible) if rows[i] != self.rows[i]]
             self.rows = rows
             if changed:
                 self.dataChanged.emit(self.index(min(changed)), self.index(max(changed)))
             return
         self.beginResetModel()
         self.rows = rows
+        self._visible = new_visible
         self.endResetModel()
 
     def row_of(self, cue_id: int) -> int | None:
-        return next((i for i, r in enumerate(self.rows) if r.id == cue_id), None)
+        return next((pos for pos, i in enumerate(self._visible) if self.rows[i].id == cue_id), None)
 
     def set_now(self, cue_id: int | None) -> None:
         old = self.now_id
@@ -177,15 +210,15 @@ class LineDelegate(QStyledItemDelegate):
         p.setFont(f_time)
         p.setPen(QColor(t.ACCENT if now or editing else t.FAINT))
         mirrored = self.view.isRightToLeft()
+        lead = (
+            Qt.AlignmentFlag.AlignRight if mirrored else Qt.AlignmentFlag.AlignLeft
+        ) | Qt.AlignmentFlag.AlignAbsolute
         time_x = r.right() - PAD_X - TIME_W if mirrored else r.left() + PAD_X
-        p.drawText(QRect(time_x, r.top() + PAD_Y + 2, TIME_W, 18),
-                   Qt.AlignmentFlag.AlignRight if mirrored else Qt.AlignmentFlag.AlignLeft,
-                   fmt_time(row.start))  # fmt: skip
+        p.drawText(QRect(time_x, r.top() + PAD_Y + 2, TIME_W, 18), lead, fmt_time(row.start))
         vy = r.top() + PAD_Y + 20
         for i, text in enumerate(voice_lines(row)):
             p.setPen(QColor(t.MUTED if i == 0 and row.speaker else t.FAINT))
-            p.drawText(QRect(time_x, vy, TIME_W, 14),
-                       Qt.AlignmentFlag.AlignRight if mirrored else Qt.AlignmentFlag.AlignLeft, text)  # fmt: skip
+            p.drawText(QRect(time_x, vy, TIME_W, 14), lead, text)
             vy += 13
 
         w = self._text_width(r.width())
@@ -194,10 +227,9 @@ class LineDelegate(QStyledItemDelegate):
         if self.model.mode != "translation":
             p.setFont(f_src)
             p.setPen(QColor(t.MUTED if self.model.mode == "both" else t.TEXT))
-            src_align = Qt.AlignmentFlag.AlignRight if mirrored else Qt.AlignmentFlag.AlignLeft
             br = p.fontMetrics().boundingRect(QRect(x, y, w, 10000), Qt.TextFlag.TextWordWrap, row.text)
             # The original keeps its own direction (English stays LTR inside the Arabic layout).
-            p.drawText(QRect(x, y, w, br.height()), int(src_align) | int(Qt.TextFlag.TextWordWrap),
+            p.drawText(QRect(x, y, w, br.height()), int(lead) | int(Qt.TextFlag.TextWordWrap),
                        with_direction(row.text))  # fmt: skip
             y += br.height() + (3 if self.model.mode == "both" else 0)
         if self.model.mode != "original" and not editing:
@@ -212,6 +244,8 @@ class LineDelegate(QStyledItemDelegate):
                     # AlignAbsolute: in right-to-left text, plain AlignRight is mirrored to the left
                     opt.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignAbsolute)
                     opt.setTextDirection(Qt.LayoutDirection.RightToLeft)
+                else:
+                    opt.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignAbsolute)
                 text = f"\u200f{row.translation}" if self.model.rtl else row.translation
                 p.drawText(QRectF(x, y, w, r.bottom() - y), text, opt)
             else:
@@ -219,7 +253,7 @@ class LineDelegate(QStyledItemDelegate):
                 f.setItalic(True)
                 p.setFont(f)
                 p.setPen(QColor(t.FAINT))
-                p.drawText(QRect(x, y, w, 20), Qt.AlignmentFlag.AlignLeft,
+                p.drawText(QRect(x, y, w, 20), lead,
                            tr("Translating…") if self.model.working else tr("Not translated"))  # fmt: skip
         p.restore()
 
@@ -246,7 +280,7 @@ class LineDelegate(QStyledItemDelegate):
 
 
 class LineEditor(QWidget):
-    EXTRA = 136  # extra row height while editing
+    EXTRA = 192  # extra row height while editing (fits Arabic metrics too)
 
     save = Signal(str)
     retranslate = Signal()
@@ -258,8 +292,8 @@ class LineEditor(QWidget):
         super().__init__(parent)
         self.setAutoFillBackground(False)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 6)
-        lay.setSpacing(6)
+        lay.setContentsMargins(0, 2, 0, 6)
+        lay.setSpacing(5)
         self.box = QPlainTextEdit(row.translation or "")
         self.box.setFont(t.font(11, family=t.ARABIC if rtl else t.SANS))
         self.box.setFixedHeight(58)
@@ -269,38 +303,52 @@ class LineEditor(QWidget):
             opt.setTextDirection(Qt.LayoutDirection.RightToLeft)
             opt.setAlignment(Qt.AlignmentFlag.AlignRight)
             self.box.document().setDefaultTextOption(opt)
+        self.box.installEventFilter(self)
         lay.addWidget(self.box)
-        bar = QHBoxLayout()
-        bar.setSpacing(6)
-        actions = [
-            (tr("Save"), "chipAccent", self._save),
-            (tr("Translate again"), "chip", self.retranslate.emit),
-            (tr("Play from here"), "chip", self.play.emit),
-            (tr("Cancel"), "chip", self.cancel.emit),
-        ]
-        for text, name, sig in actions:
-            b = QPushButton(text)
-            b.setObjectName(name)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.clicked.connect(sig)
-            bar.addWidget(b)
-        bar.addStretch()
-        lay.addLayout(bar)
+        self.action_buttons: list[QPushButton] = []
+        for group in (
+            ((tr("Save"), "chipAccent", self._save), (tr("Cancel"), "chip", self.cancel.emit)),
+            ((tr("Translate again"), "chip", self.retranslate.emit), (tr("Play from here"), "chip", self.play.emit)),
+        ):
+            bar = QHBoxLayout()
+            bar.setSpacing(6)
+            for text, name, sig in group:
+                b = QPushButton(text)
+                b.setObjectName(name)
+                b.setCursor(Qt.CursorShape.PointingHandCursor)
+                b.clicked.connect(sig)
+                self.action_buttons.append(b)
+                bar.addWidget(b)
+            bar.addStretch()
+            lay.addLayout(bar)
         # Wrong "you" (man / woman / several)? Say who the line is spoken to: it is translated again for them.
+        lab = QLabel(tr("Spoken to:"))
+        lab.setStyleSheet(f"color: {t.MUTED}; font-size: 9pt;")
+        lay.addWidget(lab)
         who = QHBoxLayout()
         who.setSpacing(6)
-        lab = QLabel(tr("Spoken to:"))
-        lab.setStyleSheet(f"color: {t.MUTED};")
-        who.addWidget(lab)
         for text, value in ((tr("a man"), "man"), (tr("a woman"), "woman"), (tr("several people"), "several")):
             b = QPushButton(text)
             b.setObjectName("chipAccent" if row.to == value else "chip")
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setToolTip(tr("Translate this line again as spoken to {who}", who=text))
             b.clicked.connect(lambda _=False, v=value: self.listener.emit(v))
+            self.action_buttons.append(b)
             who.addWidget(b)
         who.addStretch()
         lay.addLayout(who)
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if obj is self.box and event.type() == QEvent.Type.KeyPress:
+            key = event.key()  # type: ignore[attr-defined]
+            mods = event.modifiers()  # type: ignore[attr-defined]
+            if key == Qt.Key.Key_Escape:
+                self.cancel.emit()
+                return True
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and (mods & Qt.KeyboardModifier.ControlModifier):
+                self._save()
+                return True
+        return super().eventFilter(obj, event)
 
     def _save(self) -> None:
         self.save.emit(self.box.toPlainText().strip())

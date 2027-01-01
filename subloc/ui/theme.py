@@ -64,8 +64,16 @@ def font(size: float = 10, weight: QFont.Weight = QFont.Weight.Normal, family: s
 def stylesheet() -> str:
     from .i18n import rtl
 
+    is_rtl = rtl()
     CHEVRON = (FONTS_DIR.parent / "chevron.svg").as_posix()
-    CLOSED = (FONTS_DIR.parent / ("chevron-left.svg" if rtl() else "chevron-right.svg")).as_posix()
+    CHECK = (FONTS_DIR.parent / "check-dark.svg").as_posix()
+    CLOSED = (FONTS_DIR.parent / ("chevron-left.svg" if is_rtl else "chevron-right.svg")).as_posix()
+    menu_pos = (
+        "subcontrol-position: left center; subcontrol-origin: padding; left: 8px;"
+        if is_rtl
+        else "subcontrol-position: right center; subcontrol-origin: padding; right: 8px;"
+    )
+    menu_pad = "padding-left: 26px;" if is_rtl else "padding-right: 26px;"
     return f"""
     QWidget {{ color: {TEXT}; font-family: "{SANS}"; font-size: 10pt; }}
     QMainWindow, #page {{ background: {BG}; }}
@@ -93,9 +101,8 @@ def stylesheet() -> str:
     QComboBox {{ background: transparent; border: none; padding: 2px 0; font-weight: 500; }}
     QComboBox::drop-down {{ border: none; width: 18px; }}
     QComboBox::down-arrow {{ image: url({CHEVRON}); width: 10px; height: 10px; }}
-    QPushButton::menu-indicator {{ image: url({CHEVRON}); subcontrol-position: right center;
-                                   subcontrol-origin: padding; right: 8px; }}
-    QPushButton[menu="true"] {{ padding-right: 26px; }}
+    QPushButton::menu-indicator {{ image: url({CHEVRON}); {menu_pos} }}
+    QPushButton[menu="true"] {{ {menu_pad} }}
     QComboBox QAbstractItemView {{ background: {SURFACE_2}; border: 1px solid {LINE}; selection-background-color:
                                   {SURFACE_3}; outline: none; padding: 4px; }}
     QComboBox#boxed {{ background: {SURFACE_2}; border: 1px solid {LINE}; border-radius: 7px; padding: 5px 8px; }}
@@ -153,5 +160,5 @@ def stylesheet() -> str:
     QSlider::handle:horizontal {{ background: {TEXT}; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }}
     QCheckBox::indicator {{ width: 16px; height: 16px; border-radius: 4px; border: 1px solid {LINE};
                             background: {BG}; }}
-    QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
+    QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; image: url({CHECK}); }}
     """
