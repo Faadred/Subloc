@@ -7,6 +7,7 @@ Part of the main window (MainWindow in app.py inherits it).
 import os
 import threading
 import time
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -98,17 +99,18 @@ class LibraryMixin:
         self.cfg.save()
         self.libp.set_poster_mode(mode)
         if mode == "fetch":
-            self.fetch_library_posters()
+            self.fetch_library_posters(user_initiated=True)
         elif mode == "none":
-            self.poster_cancel.set()
+            self.stop_library_posters()
 
-    def fetch_library_posters(self: "MainWindow") -> None:
+    def fetch_library_posters(self: "MainWindow", *, user_initiated: bool = False) -> None:
+        if self.poster_job is not None:
+            self.toast(tr("Already fetching posters…"), "info")
+            return
         if self.cfg.library_posters != "fetch":
             self.cfg.library_posters = "fetch"
             self.cfg.save()
             self.libp.set_poster_mode("fetch")
-        if self.poster_job is not None and self.poster_job.is_alive():
-            return
         target = self.home.tgt.currentData() or "ar"
         entries = library.group_library(self.lib, target)
         missing = [
@@ -119,34 +121,85 @@ class LibraryMixin:
         ]
         if not missing:
             self.libp.refresh_poster_banner()
+            if user_initiated:
+                self.toast(tr("All titles already have posters"), "info")
             return
         self.poster_cancel = threading.Event()
         cancel = self.poster_cancel
         bus = self.bus
+        total = len(missing)
+        self.libp.set_poster_progress(0, total, 0)
 
         def work() -> None:
-            fetched = 0
+            found = 0
+            done = 0
             try:
-                for eid, title, kind in missing:
-                    if cancel.is_set():
-                        break
-                    hit = posters.fetch_poster(title, kind, cancel=cancel)
-                    if hit is not None:
-                        fetched += 1
-                        bus.lib_poster.emit(eid, str(hit))
+                workers = min(3, total)
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    it = iter(missing)
+                    in_flight: dict[Future[Path | None], str] = {}
+
+                    def submit_next() -> bool:
+                        if cancel.is_set():
+                            return False
+                        try:
+                            eid, title, kind = next(it)
+                        except StopIteration:
+                            return False
+                        in_flight[pool.submit(posters.fetch_poster, title, kind, cancel)] = eid
+                        return True
+
+                    for _ in range(workers):
+                        if not submit_next():
+                            break
+
+                    while in_flight:
+                        completed, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+                        for fut in completed:
+                            eid = in_flight.pop(fut)
+                            try:
+                                hit = fut.result()
+                            except Exception:
+                                hit = None
+                            done += 1
+                            if hit is not None:
+                                found += 1
+                                bus.lib_poster.emit(eid, str(hit))
+                            bus.lib_poster_progress.emit(done, total, found)
+                            if not cancel.is_set():
+                                submit_next()
             finally:
-                bus.lib_posters_done.emit(fetched)
+                bus.lib_posters_done.emit(found, total, cancel.is_set())
 
         job = threading.Thread(target=work, daemon=True)
         self.poster_job = job
         job.start()
 
+    def stop_library_posters(self: "MainWindow") -> None:
+        self.poster_cancel.set()
+        if self.poster_job is not None:
+            self.libp.poster_stop_btn.setEnabled(False)
+            self.libp.poster_stop_btn.setText(tr("Stopping…"))
+
     def _on_lib_poster(self: "MainWindow", entry_id: str, path: str) -> None:
         self.libp.update_poster(entry_id, path)
 
-    def _on_lib_posters_done(self: "MainWindow", count: int) -> None:
+    def _on_lib_poster_progress(self: "MainWindow", done: int, total: int, found: int) -> None:
+        if self.poster_job is not None:
+            self.libp.set_poster_progress(done, total, found)
+
+    def _on_lib_posters_done(self: "MainWindow", found: int, total: int, stopped: bool) -> None:
         self.poster_job = None
+        self.libp.set_poster_progress(0, 0, 0)
         self.libp.refresh_poster_banner()
+        if stopped:
+            self.toast(tr("Poster fetch stopped ({found} of {total} found)", found=found, total=total), "warning")
+        elif found >= total:
+            self.toast(tr("Fetched all {found} posters", found=found), "ok")
+        elif found > 0:
+            self.toast(tr("Fetched {found} of {total} posters", found=found, total=total), "ok")
+        else:
+            self.toast(tr("No matching posters found for {total} titles", total=total), "info")
 
     def _scan(self: "MainWindow", folder: str, deep: bool) -> None:
         if (folder, deep) not in self._scans:
@@ -195,7 +248,7 @@ class LibraryMixin:
             if s.deep:  # a scan the user asked for (watching reads folders quietly)
                 name = os.path.basename(s.folder.rstrip("\\/")) or s.folder
                 self.toast(tr("{folder}: {n} videos found", folder=name, n=len(s.videos)), "ok")
-            if self.cfg.library_posters == "fetch":
+            if self.cfg.library_posters == "fetch" and self.poster_job is None:
                 self.fetch_library_posters()
         self._next_scan()
 

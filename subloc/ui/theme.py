@@ -159,6 +159,12 @@ def stylesheet() -> str:
     QListView {{ background: transparent; border: none; outline: none; }}
 
     #posterBanner {{ background: #191c22; border: 1px solid #4a3f1d; border-radius: 10px; }}
+    #posterProgress {{ background: {SURFACE}; border: 1px solid {LINE}; border-radius: 10px; }}
+    QProgressBar#posterProgressBar {{ background: {SURFACE_3}; border: none; border-radius: 4px; }}
+    QProgressBar#posterProgressBar::chunk {{ background: {ACCENT}; border-radius: 4px; }}
+    QPushButton#posterStop {{ padding: 4px 10px; border-radius: 7px; font-size: 9pt; color: {TEXT};
+                              background: {SURFACE_2}; border: 1px solid {LINE}; }}
+    QPushButton#posterStop:hover {{ background: {SURFACE_3}; border-color: #3a3f46; }}
     QPushButton#seasonPill {{ background: {SURFACE}; border: 1px solid {LINE}; border-radius: 13px;
                               padding: 5px 12px; color: {MUTED}; font-size: 9pt; font-weight: 500; }}
     QPushButton#seasonPill:hover {{ color: {TEXT}; background: {SURFACE_2}; border-color: #3a3f46; }}

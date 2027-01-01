@@ -254,7 +254,7 @@ def test_poster_banner_opt_in_and_decline_persistence(qapp, isolated_env, tmp_pa
             return fake_poster
 
         monkeypatch.setattr(posters, "fetch_poster", fake_fetch)
-        win.bus.lib_posters_done.connect(lambda _n: done_ev.set())
+        win.bus.lib_posters_done.connect(lambda _f, _t, _s: done_ev.set())
 
         win.libp.poster_banner.fetch_btn.click()
         assert win.cfg.library_posters == "fetch"
@@ -267,6 +267,8 @@ def test_poster_banner_opt_in_and_decline_persistence(qapp, isolated_env, tmp_pa
         assert done_ev.is_set()
         assert len(fetched_titles) == 3
         assert len(win.libp.cards_model.extra_posters) == 3
+        assert win.libp.poster_progress.isHidden()
+        assert win.libp.posters_btn.isEnabled()
     finally:
         win.close()
 
@@ -414,4 +416,144 @@ def test_settings_save_source_srt_persists_and_wires_to_options(qapp, isolated_e
 
 def test_ui_app_module_exposes_bus_poster_signals():
     assert hasattr(ui_app.Bus, "lib_poster")
+    assert hasattr(ui_app.Bus, "lib_poster_progress")
     assert hasattr(ui_app.Bus, "lib_posters_done")
+
+
+def test_poster_progress_bar_updates_and_hides(qapp, isolated_env, tmp_path):
+    lib = _build_six_season_library(tmp_path, with_local_poster=False)
+    page = LibraryPage()
+    page.set_view_mode("cards")
+    page.set_library(lib, "ar")
+    page.show()
+    qapp.processEvents()
+
+    assert page.poster_progress.isHidden()
+    assert page.posters_btn.isEnabled()
+
+    page.set_poster_progress(0, 5, 0)
+    assert not page.poster_progress.isHidden()
+    assert page.poster_progress_bar.maximum() == 5
+    assert page.poster_progress_bar.value() == 0
+    assert page.poster_progress_lbl.text() == "Fetching posters… 0 of 5 (0 found)"
+    assert not page.posters_btn.isEnabled()
+
+    page.set_poster_progress(3, 5, 2)
+    assert page.poster_progress_bar.value() == 3
+    assert page.poster_progress_lbl.text() == "Fetching posters… 3 of 5 (2 found)"
+
+    page.set_poster_progress(0, 0, 0)
+    assert page.poster_progress.isHidden()
+    assert page.posters_btn.isEnabled()
+    assert page.poster_stop_btn.isEnabled()
+    assert page.poster_stop_btn.text() == "Stop"
+    page.close()
+
+
+def test_poster_fetch_live_progress_stop_and_completion_toasts(qapp, isolated_env, tmp_path, monkeypatch):
+    lib = _build_six_season_library(tmp_path, with_local_poster=False)
+    library.save(lib)
+    fake_poster = _make_poster_png(tmp_path / "hit.png")
+
+    win = MainWindow()
+    toasts: list[tuple[str, str]] = []
+    monkeypatch.setattr(win, "toast", lambda text, kind="info", **kw: toasts.append((text, kind)))
+    try:
+        win.show_page("library")
+        win.show()
+        qapp.processEvents()
+
+        # 1. Partial fetch (2 found, 1 miss) emits progress for every title and shows partial toast
+        progress_events: list[tuple[int, int, int]] = []
+        done_events: list[tuple[int, int, bool]] = []
+        win.bus.lib_poster_progress.connect(lambda d, t, f: progress_events.append((d, t, f)))
+        win.bus.lib_posters_done.connect(lambda f, t, s: done_events.append((f, t, s)))
+
+        def partial_fetch(title: str, kind: str, cancel=None):
+            return None if "Fresh" in title else fake_poster
+
+        monkeypatch.setattr(posters, "fetch_poster", partial_fetch)
+        win.fetch_library_posters(user_initiated=True)
+        assert not win.libp.poster_progress.isHidden()
+        assert win.poster_job is not None
+        win.poster_job.join(timeout=5.0)
+        qapp.processEvents()
+
+        assert len(progress_events) == 3
+        assert progress_events[-1] == (3, 3, 2)
+        assert done_events[-1] == (2, 3, False)
+        assert win.libp.poster_progress.isHidden()
+        assert toasts[-1] == ("Fetched 2 of 3 posters", "ok")
+
+        # 2. All found -> "Fetched all 3 posters"
+        toasts.clear()
+        monkeypatch.setattr(posters, "fetch_poster", lambda title, kind, cancel=None: fake_poster)
+        win.fetch_library_posters(user_initiated=True)
+        assert win.poster_job is not None
+        win.poster_job.join(timeout=5.0)
+        qapp.processEvents()
+        assert toasts[-1] == ("Fetched all 3 posters", "ok")
+
+        # 3. None found -> "No matching posters found for 3 titles"
+        toasts.clear()
+        monkeypatch.setattr(posters, "fetch_poster", lambda title, kind, cancel=None: None)
+        win.fetch_library_posters(user_initiated=True)
+        assert win.poster_job is not None
+        win.poster_job.join(timeout=5.0)
+        qapp.processEvents()
+        assert toasts[-1] == ("No matching posters found for 3 titles", "info")
+
+        # 4. Stop button sets cancel, disables stop button, and emits stopped toast
+        toasts.clear()
+        started = threading.Event()
+        release = threading.Event()
+
+        def blocking_fetch(title: str, kind: str, cancel=None):
+            started.set()
+            if cancel is not None:
+                cancel.wait(timeout=3.0)
+            release.wait(timeout=0.1)
+            return None
+
+        monkeypatch.setattr(posters, "fetch_poster", blocking_fetch)
+        win.fetch_library_posters(user_initiated=True)
+        assert started.wait(timeout=3.0)
+
+        # Clicking fetch again while running shows info toast
+        win.fetch_library_posters(user_initiated=True)
+        assert toasts[-1] == ("Already fetching posters…", "info")
+
+        # Click Stop button on the inline strip
+        win.libp.poster_stop_btn.click()
+        assert win.poster_cancel.is_set()
+        assert not win.libp.poster_stop_btn.isEnabled()
+        assert win.libp.poster_stop_btn.text() == "Stopping…"
+        release.set()
+
+        assert win.poster_job is not None
+        win.poster_job.join(timeout=5.0)
+        qapp.processEvents()
+        assert win.libp.poster_progress.isHidden()
+        assert toasts[-1] == ("Poster fetch stopped (0 of 3 found)", "warning")
+
+        # 5. All titles already have posters -> info toast when user_initiated=True
+        toasts.clear()
+        monkeypatch.setattr(posters, "cached_poster", lambda title, kind: fake_poster)
+        win.fetch_library_posters(user_initiated=True)
+        assert toasts[-1] == ("All titles already have posters", "info")
+    finally:
+        win.close()
+
+
+def test_new_poster_progress_strings_have_arabic_translations():
+    keys = (
+        "Fetching posters… {done} of {total} ({found} found)",
+        "Already fetching posters…",
+        "All titles already have posters",
+        "Poster fetch stopped ({found} of {total} found)",
+        "Fetched all {found} posters",
+        "Fetched {found} of {total} posters",
+        "No matching posters found for {total} titles",
+    )
+    for k in keys:
+        assert k in i18n.AR and i18n.AR[k].strip()

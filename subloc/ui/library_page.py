@@ -9,11 +9,14 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
+    QLabel,
     QLineEdit,
     QListView,
     QMenu,
+    QProgressBar,
     QPushButton,
     QStackedWidget,
     QTreeWidget,
@@ -65,6 +68,7 @@ class LibraryPage(QWidget):
     view_changed = Signal(str)  # "cards" | "tree"
     poster_mode_changed = Signal(str)  # "fetch" | "none"
     fetch_posters = Signal()
+    stop_posters = Signal()
 
     def __init__(self):
         super().__init__()
@@ -150,6 +154,33 @@ class LibraryPage(QWidget):
         self.progress = label("", "muted")
         self.progress.hide()
         lay.addWidget(self.progress)
+
+        # ---- Inline poster fetch progress strip
+        self.poster_progress = QFrame(self)
+        self.poster_progress.setObjectName("posterProgress")
+        pplay = QHBoxLayout(self.poster_progress)
+        pplay.setContentsMargins(14, 9, 14, 9)
+        pplay.setSpacing(12)
+        pp_icon = QLabel()
+        pp_icon.setPixmap(icons.pixmap("film", t.ACCENT, 16))
+        self.poster_progress_lbl = label("", "muted")
+        self.poster_progress_lbl.setStyleSheet(f"color: {t.TEXT};")
+        self.poster_progress_bar = QProgressBar()
+        self.poster_progress_bar.setObjectName("posterProgressBar")
+        self.poster_progress_bar.setTextVisible(False)
+        self.poster_progress_bar.setFixedHeight(8)
+        self.poster_progress_bar.setMinimumWidth(140)
+        self.poster_stop_btn = QPushButton(tr("Stop"))
+        self.poster_stop_btn.setObjectName("posterStop")
+        self.poster_stop_btn.setIcon(icons.icon("square", t.TEXT, 12))
+        self.poster_stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.poster_stop_btn.clicked.connect(self.stop_posters.emit)
+        pplay.addWidget(pp_icon)
+        pplay.addWidget(self.poster_progress_lbl)
+        pplay.addWidget(self.poster_progress_bar, 1)
+        pplay.addWidget(self.poster_stop_btn)
+        self.poster_progress.hide()
+        lay.addWidget(self.poster_progress)
 
         # ---- Opt-in poster suggestion banner (Cards grid view only)
         self.poster_banner = PosterBanner(self)
@@ -375,6 +406,21 @@ class LibraryPage(QWidget):
         self.progress.setText(text)
         self.progress.setVisible(bool(text))
         self.refresh_btn.setEnabled(not text)
+
+    def set_poster_progress(self, done: int, total: int, found: int) -> None:
+        if total <= 0:
+            self.poster_progress.hide()
+            self.posters_btn.setEnabled(True)
+            self.poster_stop_btn.setEnabled(True)
+            self.poster_stop_btn.setText(tr("Stop"))
+            return
+        self.poster_progress_bar.setRange(0, total)
+        self.poster_progress_bar.setValue(max(0, min(done, total)))
+        self.poster_progress_lbl.setText(
+            tr("Fetching posters… {done} of {total} ({found} found)", done=done, total=total, found=found)
+        )
+        self.poster_progress.show()
+        self.posters_btn.setEnabled(False)
 
     def choose_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, tr("Choose a library folder"))

@@ -313,6 +313,13 @@ AR: dict[str, str] = {
     "Fetch missing posters": "جلب الملصقات الناقصة",
     "Fetch posters": "جلب الملصقات",
     "Use titles only": "العناوين فقط",
+    "Fetching posters… {done} of {total} ({found} found)": "جارٍ جلب الملصقات… {done} من {total} (عُثر على {found})",
+    "Already fetching posters…": "جلب الملصقات جارٍ بالفعل…",
+    "All titles already have posters": "كل الأعمال لديها ملصقات بالفعل",
+    "Poster fetch stopped ({found} of {total} found)": "توقّف جلب الملصقات (عُثر على {found} من {total})",
+    "Fetched all {found} posters": "تم جلب كل الملصقات ({found})",
+    "Fetched {found} of {total} posters": "تم جلب {found} من {total} ملصقًا",
+    "No matching posters found for {total} titles": "لم يُعثر على ملصقات مطابقة لـ {total} أعمال",
     "Some titles don't have cover posters yet. Fetch posters automatically, or show titles only?":
         "بعض الأعمال لا تملك أغلفة بعد. هل تريد جلب الملصقات تلقائيًا أم الاكتفاء بالعناوين فقط؟",
     "Movie": "فيلم",

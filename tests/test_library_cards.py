@@ -210,7 +210,10 @@ def test_fetch_poster_series_tvmaze_and_cache(monkeypatch):
     def handler(req: httpx.Request) -> httpx.Response:
         calls.append(str(req.url))
         if "tvmaze.com" in req.url.host:
-            return httpx.Response(200, json={"image": {"original": "https://img.example/bb.jpg"}})
+            return httpx.Response(
+                200,
+                json={"name": "Breaking Bad", "image": {"original": "https://img.example/bb.jpg"}},
+            )
         if "img.example" in req.url.host:
             return httpx.Response(200, content=JPEG_BYTES, headers={"content-type": "image/jpeg"})
         return httpx.Response(404)
@@ -238,7 +241,23 @@ def test_fetch_poster_series_fallback_to_anilist_and_itunes(monkeypatch):
             assert payload["variables"]["q"] == "Frieren"
             return httpx.Response(
                 200,
-                json={"data": {"Media": {"coverImage": {"extraLarge": "https://img.example/fr.png"}}}},
+                json={
+                    "data": {
+                        "Page": {
+                            "media": [
+                                {
+                                    "title": {
+                                        "romaji": "Sousou no Frieren",
+                                        "english": "Frieren: Beyond Journey's End",
+                                        "native": "葬送のフリーレン",
+                                    },
+                                    "synonyms": ["Frieren"],
+                                    "coverImage": {"extraLarge": "https://img.example/fr.png"},
+                                }
+                            ]
+                        }
+                    }
+                },
             )
         if "img.example" in req.url.host:
             return httpx.Response(200, content=PNG_BYTES, headers={"content-type": "image/png"})
@@ -248,14 +267,24 @@ def test_fetch_poster_series_fallback_to_anilist_and_itunes(monkeypatch):
     p = posters.fetch_poster("[SubsPlease] Frieren (1080p)", "series")
     assert p is not None and p.suffix == ".png"
 
-    # Movie tries iTunes first and upgrades artwork URL to 600x600bb
+    # Movie tries iTunes first (limit=5), matches by trackName, and upgrades artwork URL to 600x600bb
     seen_img_url = []
+    seen_itunes_params = []
 
     def handler_itunes(req: httpx.Request) -> httpx.Response:
         if "itunes.apple.com" in req.url.host:
+            seen_itunes_params.append(dict(req.url.params))
             return httpx.Response(
                 200,
-                json={"results": [{"artworkUrl100": "https://img.example/100x100bb.jpg"}]},
+                json={
+                    "results": [
+                        {
+                            "trackName": "Unrelated Documentary",
+                            "artworkUrl100": "https://img.example/bad/100x100bb.jpg",
+                        },
+                        {"trackName": "Inception", "artworkUrl100": "https://img.example/100x100bb.jpg"},
+                    ]
+                },
             )
         if "img.example" in req.url.host:
             seen_img_url.append(str(req.url))
@@ -266,12 +295,15 @@ def test_fetch_poster_series_fallback_to_anilist_and_itunes(monkeypatch):
     mp = posters.fetch_poster("Inception (2010)", "movie")
     assert mp is not None and mp.suffix == ".webp"
     assert seen_img_url == ["https://img.example/600x600bb.jpg"]
+    assert seen_itunes_params[0]["limit"] == "5"
 
 
 def test_fetch_poster_rejects_non_image_and_respects_cancel(monkeypatch):
     def bad_handler(req: httpx.Request) -> httpx.Response:
         if "tvmaze.com" in req.url.host:
-            return httpx.Response(200, json={"image": {"original": "https://img.example/notimg"}})
+            return httpx.Response(
+                200, json={"name": "Unknown Show", "image": {"original": "https://img.example/notimg"}}
+            )
         if "img.example" in req.url.host:
             return httpx.Response(200, content=b"<html>error</html>", headers={"content-type": "text/html"})
         return httpx.Response(500)
@@ -284,3 +316,123 @@ def test_fetch_poster_rejects_non_image_and_respects_cancel(monkeypatch):
     cancel.set()
     monkeypatch.setattr(posters.httpx, "Client", lambda *a, **k: pytest.fail("should not make network call"))
     assert posters.fetch_poster("Other Show", "series", cancel=cancel) is None
+
+
+def test_poster_search_candidates_dash_separators_hyphens_and_noise():
+    dex = posters.poster_search_candidates("Dexter - Resurrection")
+    assert dex[0] == "Dexter Resurrection"
+    assert "Dexter: Resurrection" in dex
+    assert "Dexter - Resurrection" in dex
+
+    # En-dash and em-dash separators also normalize to space & colon forms
+    for sep in ("–", "—"):
+        cands = posters.poster_search_candidates(f"Dexter {sep} Resurrection")
+        assert cands[0] == "Dexter Resurrection"
+        assert "Dexter: Resurrection" in cands
+
+    # Intra-word hyphens preserved, year & release tags stripped
+    spidey = posters.poster_search_candidates("Spider-Man - Across the Spider-Verse (2023) [1080p]")
+    assert spidey[0] == "Spider-Man Across the Spider-Verse"
+    assert "Spider-Man: Across the Spider-Verse" in spidey
+    assert all("2023" not in c and "1080p" not in c for c in spidey)
+
+    # Trailing season/edition noise stripped cleanly
+    assert posters.poster_search_candidates("The Office (2005) S01-S09 Complete Series Dual Audio") == ["The Office"]
+    assert posters.poster_search_candidates("Blade Runner (1982) Director's Cut Remastered") == ["Blade Runner"]
+    assert posters.poster_search_candidates("Breaking_Bad_S01_2160p_WEB-DL_HEVC_10bit_FLAC_REMUX") == ["Breaking Bad"]
+    assert posters.poster_search_candidates("Sci-Fi Anthology Season 1 Uncut") == ["Sci-Fi Anthology"]
+
+    # Punctuation-normalized form (& -> and, strips punctuation)
+    lo = posters.poster_search_candidates("Law & Order - Special Victims Unit")
+    assert "Law & Order Special Victims Unit" in lo
+    assert "Law & Order: Special Victims Unit" in lo
+    assert "Law and Order Special Victims Unit" in lo
+
+
+def test_title_matches_relevance_scoring():
+    assert posters._title_matches("Dexter Resurrection", "Dexter: Resurrection") == 1.0
+    assert posters._title_matches("The Office", "Office") == 1.0
+    assert posters._title_matches("Spider-Man Across the Spider-Verse", "Spider-Man: Across the Spider-Verse") == 1.0
+    assert posters._title_matches("Frieren Beyond Journeys End", "Frieren: Beyond Journey's End") == 1.0
+    assert posters._title_matches("Dexter Resurrection", "Dexter: Resurrection, Season 1") >= 0.6
+
+    # Reject unrelated titles and wrong spin-offs
+    assert posters._title_matches("Dexter Resurrection", "Dexter") < 0.6
+    assert posters._title_matches("Dexter Resurrection", "Dexter: New Blood") < 0.6
+    assert posters._title_matches("Dexter Resurrection", "Resurrection of the Demon King") < 0.6
+    assert posters._title_matches("Breaking Bad", "Breaking Point") < 0.6
+
+
+def test_tvmaze_fuzzy_search_resolves_dexter_resurrection(monkeypatch):
+    seen_paths = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen_paths.append((req.url.path, req.url.params.get("q")))
+        if req.url.path == "/singlesearch/shows":
+            # Simulate singlesearch returning the wrong parent show "Dexter" instead of "Dexter: Resurrection"
+            return httpx.Response(200, json={"name": "Dexter", "image": {"original": "https://img.example/old.jpg"}})
+        if req.url.path == "/search/shows":
+            return httpx.Response(
+                200,
+                json=[
+                    {"score": 0.9, "show": {"name": "Dexter", "image": {"original": "https://img.example/old.jpg"}}},
+                    {
+                        "score": 0.85,
+                        "show": {
+                            "name": "Dexter: Resurrection",
+                            "image": {"original": "https://img.example/dexter_resurrection.jpg"},
+                        },
+                    },
+                ],
+            )
+        if str(req.url) == "https://img.example/dexter_resurrection.jpg":
+            return httpx.Response(200, content=JPEG_BYTES, headers={"content-type": "image/jpeg"})
+        return httpx.Response(404)
+
+    monkeypatch.setattr(posters.httpx, "Client", _mock_client(handler))
+    hit = posters.fetch_poster("Dexter - Resurrection", "series")
+    assert hit is not None and hit.exists()
+    assert hit.read_bytes() == JPEG_BYTES
+    assert any(p == "/search/shows" and q == "Dexter Resurrection" for p, q in seen_paths)
+
+
+def test_anilist_rejects_unrelated_western_show_hits(monkeypatch):
+    def handler(req: httpx.Request) -> httpx.Response:
+        if "tvmaze.com" in req.url.host:
+            return httpx.Response(404)
+        if "graphql.anilist.co" in req.url.host:
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "Page": {
+                            "media": [
+                                {
+                                    "title": {
+                                        "romaji": "Maou no Fukkatsu",
+                                        "english": "Resurrection of the Demon King",
+                                        "native": "魔王の復活",
+                                    },
+                                    "synonyms": [],
+                                    "coverImage": {"extraLarge": "https://img.example/wrong_anime.jpg"},
+                                }
+                            ]
+                        }
+                    }
+                },
+            )
+        if "itunes.apple.com" in req.url.host:
+            return httpx.Response(200, json={"results": []})
+        return httpx.Response(404)
+
+    monkeypatch.setattr(posters.httpx, "Client", _mock_client(handler))
+    assert posters.fetch_poster("Dexter - Resurrection", "series") is None
+
+
+def test_cached_poster_finds_legacy_key_files():
+    # Pre-seed a poster saved under the old clean_media_title key (with " - ")
+    legacy_key = posters._legacy_cache_key("Dexter - Resurrection", "series")
+    assert legacy_key != posters._cache_key("Dexter - Resurrection", "series")
+    pdir = posters.posters_dir()
+    legacy_file = touch(pdir / f"{legacy_key}.jpg", JPEG_BYTES)
+    assert posters.cached_poster("Dexter - Resurrection", "series") == legacy_file

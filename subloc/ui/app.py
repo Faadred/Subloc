@@ -148,7 +148,8 @@ class Bus(QObject):
     lib_progress = Signal(str)
     lib_scanned = Signal(object)  # library.Scan, or None when stopped
     lib_poster = Signal(str, str)  # entry_id, poster_path
-    lib_posters_done = Signal(int)  # fetched count
+    lib_poster_progress = Signal(int, int, int)  # done, total, found
+    lib_posters_done = Signal(int, int, bool)  # found, total, stopped
     update = Signal(object, str, bool)  # update.Release or None, error ("" = fine), asked by the user
     update_progress = Signal(float)
     update_ready = Signal(str, str)  # downloaded installer, error ("" = fine; "stopped")
@@ -285,6 +286,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         b.lib_progress.connect(self.libp.set_progress)
         b.lib_scanned.connect(self._on_lib_scanned)
         b.lib_poster.connect(self._on_lib_poster)
+        b.lib_poster_progress.connect(self._on_lib_poster_progress)
         b.lib_posters_done.connect(self._on_lib_posters_done)
         b.update.connect(self._on_update)
         b.update_progress.connect(lambda f: self.settingsp.show_update(tr("Downloading {n}…", n=f"{f:.0%}"), True))
@@ -303,7 +305,8 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         lp.reveal.connect(lambda v: reveal(Path(v)))
         lp.view_changed.connect(self.set_library_view)
         lp.poster_mode_changed.connect(self.set_library_posters)
-        lp.fetch_posters.connect(self.fetch_library_posters)
+        lp.fetch_posters.connect(lambda: self.fetch_library_posters(user_initiated=True))
+        lp.stop_posters.connect(self.stop_library_posters)
         self.watcher.directoryChanged.connect(self._on_dir_changed)
         self._change_timer.timeout.connect(self._flush_changes)
         self.home.tgt.currentIndexChanged.connect(lambda *_: self._library_changed(save=False))
@@ -1716,6 +1719,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
             return
         self.cancel.set()
         self.queue_cancel.set()
+        self.poster_cancel.set()
         self._save()
         save_queue(self.queue)  # videos being worked on come back as "stopped", ready to continue
         power.keep_awake(False)
