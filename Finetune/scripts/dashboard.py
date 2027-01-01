@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import http.server
 import json
+import math
 import re
 import sys
 import threading
@@ -38,6 +39,69 @@ DEFAULT_TRAIN_PATH = _REPO_ROOT / "Finetune" / "data" / "processed" / "train_sft
 DEFAULT_REJECTED_PATH = _REPO_ROOT / "Finetune" / "data" / "processed" / "rejected.jsonl"
 DEFAULT_LOG_PATH = _REPO_ROOT / "Finetune" / "outputs" / "distill.log"
 DEFAULT_STATS_PATH = _REPO_ROOT / "Finetune" / "outputs" / "distill_stats.json"
+DEFAULT_OUTPUTS_DIR = _REPO_ROOT / "Finetune" / "outputs"
+DEFAULT_PHASE2_STATUS_PATH = DEFAULT_OUTPUTS_DIR / "phase2_status.json"
+DEFAULT_EVAL_REPORT_PATH = DEFAULT_OUTPUTS_DIR / "pilot_eval_report.md"
+
+_PHASE2_STAGES: tuple[tuple[str, str, str, str], ...] = (
+    ("setup", "إعداد WSL2 وllama.cpp", "setup_wsl.log", "بناء بيئة التدريب وllama.cpp"),
+    ("heretic", "إزالة الرفض (Heretic)", "heretic.log", "p-e-w/heretic على Gemma 4 E4B"),
+    ("sft", "تدريب BF16 LoRA SFT", "train_sft.log", "Unsloth + TRL مع Masking"),
+    ("export", "تحويل GGUF + imatrix", "export_gguf.log", "تكميم Q4_K_M و Q6_K"),
+    ("eval", "التقييم المقارن (Subloc)", "eval.log", "اختبار حيّ مقابل النموذج الأساسي"),
+)
+_PHASE2_STAGE_IDS = tuple(s[0] for s in _PHASE2_STAGES)
+_PHASE2_STAGE_LOG_NAMES = {s[0]: s[2] for s in _PHASE2_STAGES}
+_MAX_PHASE2_LOG_LINES = 35
+_MAX_LOSS_POINTS = 200
+_MAX_EVAL_REPORT_LINES = 40
+_TRAIN_LOG_HEAD_BYTES = 16384
+_TRAIN_LOG_TAIL_BYTES = 524288
+_PHASE2_WARN_IDLE_SEC = 300.0
+_PHASE2_STALL_IDLE_SEC = 900.0
+_PHASE2_GPU_TEMP_WARN_C = 85.0
+
+_HF_DICT_RE = re.compile(r"\{[^{}]*(?:'(?:eval_)?loss'|\"(?:eval_)?loss\")[^{}]*\}")
+_HF_KV_RE = re.compile(
+    r"""['"](?P<key>[a-zA-Z0-9_]+)['"]\s*:\s*(?:np\.float\d+\()?(?P<val>[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?|nan|NaN|NAN|inf|Inf|INF|[-+]inf|['"](?:nan|NaN|NAN|inf|Inf)['"])\)?"""
+)
+_TQDM_RE = re.compile(
+    r"(?P<step>\d+)\s*/\s*(?P<total>\d+)\s*\[(?P<elapsed>[\d:?]+)\s*<\s*(?P<eta>[\d:?]+)(?:,\s*[^\]]+)?\]"
+)
+_MASKING_BANNER_RE = re.compile(r"MANDATORY LABEL MASKING SANITY CHECK", re.IGNORECASE)
+_MASKING_FAIL_PATTERNS = (
+    "zero tokens masked",
+    "zero tokens unmasked",
+    "prompt masking is broken",
+    "assistant target is completely masked",
+    "leaked into unmasked labels",
+    "do not contain expected json",
+    "forbidden thinking marker",
+    "masking sanity check failed",
+    "missing 'input_ids' or 'labels'",
+)
+_OOM_PATTERNS = (
+    "cuda out of memory",
+    "torch.outofmemoryerror",
+    "outofmemoryerror",
+    "cuda error: out of memory",
+    "out of memory",
+)
+_NAN_TEXT_PATTERNS = (
+    "nan loss",
+    "loss is nan",
+    "loss: nan",
+    "loss=nan",
+    "loss became nan",
+)
+_PHASE2_ALERT_PATTERNS = (
+    ("out of memory", "تم رصد نفاد ذاكرة (CUDA OOM) في سجل المرحلة النشطة."),
+    ("outofmemoryerror", "تم رصد نفاد ذاكرة (OOM) في سجل المرحلة النشطة."),
+    ("nan loss", "تم رصد NaN في قيمة الخسارة (loss)."),
+    ("loss is nan", "تم رصد NaN في قيمة الخسارة (loss)."),
+    ("traceback (most recent call last)", "تم رصد خطأ برمجي (Traceback) في سجل المرحلة النشطة."),
+)
+_GGUF_QUANT_RE = re.compile(r"(Q[2-8]_[A-Z0-9_]+|BF16|F16|F32|IQ[1-4]_[A-Z0-9_]+)", re.IGNORECASE)
 
 _PROGRESS_RE = re.compile(
     r"\[(?P<done>\d+)/(?P<total>\d+)\]\s+"
@@ -554,8 +618,8 @@ def _load_rejected_summary(path: Path) -> dict[str, Any]:
     return result
 
 
-def _decode_log_tail(path: Path, size: int) -> str:
-    """Decode the tail of `distill.log`, supporting UTF-8 and PowerShell UTF-16LE/BE output."""
+def _decode_log_tail(path: Path, size: int, *, tail_bytes: int = _LOG_TAIL_BYTES) -> str:
+    """Decode the tail of a log file, supporting UTF-8 and PowerShell UTF-16LE/BE output."""
     with path.open("rb") as fh:
         head = fh.read(min(4096, size))
         if head.startswith(b"\xff\xfe"):
@@ -574,8 +638,8 @@ def _decode_log_tail(path: Path, size: int) -> str:
             encoding = "utf-8"
             bom_len = 0
 
-        if size > _LOG_TAIL_BYTES:
-            seek_pos = max(bom_len, size - _LOG_TAIL_BYTES)
+        if size > tail_bytes:
+            seek_pos = max(bom_len, size - tail_bytes)
             if encoding.startswith("utf-16") and (seek_pos - bom_len) % 2 != 0:
                 # Align to 2-byte UTF-16 code unit boundary.
                 seek_pos += 1
@@ -588,6 +652,23 @@ def _decode_log_tail(path: Path, size: int) -> str:
     if encoding == "utf-8":
         return raw.decode("utf-8-sig", errors="replace")
     return raw.decode(encoding, errors="replace").lstrip("\ufeff").replace("\x00", "")
+
+
+def _decode_log_head(path: Path, size: int, *, head_bytes: int = _TRAIN_LOG_HEAD_BYTES) -> str:
+    """Decode the beginning of a log file read-only (for headers like masking sanity checks)."""
+    with path.open("rb") as fh:
+        raw = fh.read(min(head_bytes, size))
+    if raw.startswith(b"\xff\xfe"):
+        return raw[2:].decode("utf-16-le", errors="replace").replace("\x00", "")
+    if raw.startswith(b"\xfe\xff"):
+        return raw[2:].decode("utf-16-be", errors="replace").replace("\x00", "")
+    if b"\x00" in raw[:4096]:
+        sample = raw[:4096]
+        odd_nuls = sum(1 for i in range(1, len(sample), 2) if sample[i] == 0)
+        even_nuls = sum(1 for i in range(0, len(sample), 2) if sample[i] == 0)
+        enc = "utf-16-le" if odd_nuls >= even_nuls else "utf-16-be"
+        return raw.decode(enc, errors="replace").lstrip("\ufeff").replace("\x00", "")
+    return raw.decode("utf-8-sig", errors="replace")
 
 
 def _load_log_summary(path: Path) -> dict[str, Any]:
@@ -708,6 +789,521 @@ def _build_language_breakdown(
     return rows
 
 
+def parse_gpu_csv(text: str) -> dict[str, Any] | None:
+    """Parse one `nvidia-smi --format=csv,noheader,nounits` line into structured telemetry."""
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 6:
+            continue
+        name = parts[0]
+
+        def _num(val: str) -> float | None:
+            cleaned = val.strip()
+            if not cleaned or cleaned.upper() in ("[N/A]", "N/A", "[NOT SUPPORTED]"):
+                return None
+            try:
+                f = float(cleaned)
+                return f if math.isfinite(f) else None
+            except ValueError:
+                return None
+
+        util = _num(parts[1])
+        used_mib = _num(parts[2])
+        total_mib = _num(parts[3])
+        temp_c = _num(parts[4])
+        power_w = _num(parts[5])
+        if used_mib is None or total_mib is None:
+            continue
+        vram_pct = round((used_mib / total_mib) * 100.0, 1) if total_mib > 0 else 0.0
+        return {
+            "name": name,
+            "util_pct": round(util, 1) if util is not None else None,
+            "vram_used_gb": round(used_mib / 1024.0, 2),
+            "vram_total_gb": round(total_mib / 1024.0, 2),
+            "vram_pct": vram_pct,
+            "temp_c": round(temp_c, 1) if temp_c is not None else None,
+            "power_w": round(power_w, 1) if power_w is not None else None,
+        }
+    return None
+
+
+def collect_gpu_status() -> dict[str, Any] | None:
+    """Query local GPU metrics via `nvidia-smi`; returns `None` cleanly if unavailable."""
+    try:
+        res = proc_run(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if res.returncode != 0:
+            return None
+        return parse_gpu_csv(res.stdout or "")
+    except Exception:
+        return None
+
+
+def _downsample_points(points: list[dict[str, Any]], limit: int = _MAX_LOSS_POINTS) -> list[dict[str, Any]]:
+    """Cap chart history cleanly to at most `limit` points while keeping first and last."""
+    if len(points) <= limit or limit < 2:
+        return points
+    out: list[dict[str, Any]] = []
+    denom = float(limit - 1)
+    max_idx = len(points) - 1
+    for i in range(limit):
+        idx = round((i / denom) * max_idx)
+        out.append(points[idx])
+    return out
+
+
+def _collapse_cr_lines(text: str, *, max_lines: int = _MAX_PHASE2_LOG_LINES) -> list[str]:
+    """Normalize log lines with tqdm carriage returns (`\\r`) into crisp visible lines."""
+    normalized: list[str] = []
+    for raw_line in text.replace("\r\n", "\n").split("\n"):
+        if "\r" in raw_line:
+            segments = [seg.strip() for seg in raw_line.split("\r") if seg.strip()]
+            if segments:
+                normalized.append(segments[-1])
+        else:
+            stripped = raw_line.strip()
+            if stripped:
+                normalized.append(stripped)
+    return normalized[-max_lines:]
+
+
+def _guess_gguf_quant(filename: str) -> str:
+    match = _GGUF_QUANT_RE.search(filename)
+    return match.group(1).upper() if match else "GGUF"
+
+
+def _parse_hf_dict(raw_dict: str) -> dict[str, float | str]:
+    parsed: dict[str, float | str] = {}
+    for match in _HF_KV_RE.finditer(raw_dict):
+        key = match.group("key")
+        raw_val = match.group("val").strip().strip("'\"")
+        low = raw_val.lower()
+        if low in ("nan", "inf", "+inf", "-inf"):
+            parsed[key] = low
+            continue
+        try:
+            num = float(raw_val)
+            parsed[key] = num if math.isfinite(num) else "nan"
+        except ValueError:
+            continue
+    return parsed
+
+
+def parse_train_log(text: str) -> dict[str, Any]:
+    """Parse Hugging Face / TRL / Unsloth SFT log text into live training metrics & loss curve."""
+    lower_all = text.lower()
+    has_oom = any(pat in lower_all for pat in _OOM_PATTERNS)
+    has_nan = any(pat in lower_all for pat in _NAN_TEXT_PATTERNS)
+
+    masking_verified: bool | None = None
+    if _MASKING_BANNER_RE.search(text):
+        banner_match = _MASKING_BANNER_RE.search(text)
+        post_banner = text[banner_match.start() :] if banner_match else text
+        post_low = post_banner.lower()
+        if any(pat in post_low for pat in _MASKING_FAIL_PATTERNS):
+            masking_verified = False
+        elif "unmasked target" in post_low and "masked prompt" in post_low:
+            masking_verified = True
+    elif any(pat in lower_all for pat in _MASKING_FAIL_PATTERNS):
+        masking_verified = False
+
+    step: int | None = None
+    total_steps: int | None = None
+    epoch: float | None = None
+    latest_loss: float | None = None
+    latest_eval_loss: float | None = None
+    learning_rate: float | None = None
+    eta_text: str | None = None
+
+    loss_history: list[dict[str, Any]] = []
+    eval_history: list[dict[str, Any]] = []
+    seq_step = 0
+
+    for segment in _LOG_SPLIT_RE.split(text):
+        line = segment.strip()
+        if not line:
+            continue
+
+        # Update tqdm progress first if present on this segment.
+        tqdm_matches = list(_TQDM_RE.finditer(line))
+        if tqdm_matches:
+            tm = tqdm_matches[-1]
+            cand_step = int(tm.group("step"))
+            cand_total = int(tm.group("total"))
+            if cand_total > 0 and cand_step <= cand_total * 2:
+                step = cand_step
+                total_steps = cand_total
+                eta_raw = tm.group("eta").strip()
+                eta_text = eta_raw if eta_raw and eta_raw != "?" else None
+
+        # Parse HF/TRL dict metrics (supports multiple dicts on one line if any).
+        for dm in _HF_DICT_RE.finditer(line):
+            metrics = _parse_hf_dict(dm.group(0))
+            if not metrics:
+                continue
+
+            raw_step = metrics.get("step")
+            if isinstance(raw_step, float) and raw_step >= 0:
+                point_step = int(raw_step)
+                step = max(step, point_step) if step is not None else point_step
+            elif step is not None and step > 0:
+                point_step = step
+            else:
+                seq_step += 1
+                point_step = seq_step
+
+            raw_epoch = metrics.get("epoch")
+            if isinstance(raw_epoch, float) and raw_epoch >= 0:
+                epoch = round(raw_epoch, 4)
+
+            raw_lr = metrics.get("learning_rate")
+            if isinstance(raw_lr, float):
+                learning_rate = raw_lr
+
+            if "loss" in metrics:
+                lv = metrics["loss"]
+                if isinstance(lv, str):
+                    has_nan = True
+                else:
+                    latest_loss = round(lv, 4)
+                    if loss_history and loss_history[-1]["step"] == point_step:
+                        loss_history[-1]["loss"] = latest_loss
+                    else:
+                        loss_history.append({"step": point_step, "loss": latest_loss})
+
+            if "eval_loss" in metrics:
+                ev = metrics["eval_loss"]
+                if isinstance(ev, str):
+                    has_nan = True
+                else:
+                    latest_eval_loss = round(ev, 4)
+                    if eval_history and eval_history[-1]["step"] == point_step:
+                        eval_history[-1]["loss"] = latest_eval_loss
+                    else:
+                        eval_history.append({"step": point_step, "loss": latest_eval_loss})
+
+    progress_pct: float | None = None
+    if step is not None and total_steps is not None and total_steps > 0:
+        progress_pct = round(min(100.0, (step / total_steps) * 100.0), 1)
+
+    return {
+        "step": step,
+        "total_steps": total_steps,
+        "progress_pct": progress_pct,
+        "epoch": epoch,
+        "latest_loss": latest_loss,
+        "latest_eval_loss": latest_eval_loss,
+        "learning_rate": learning_rate,
+        "eta_text": eta_text,
+        "masking_verified": masking_verified,
+        "has_nan": has_nan,
+        "has_oom": has_oom,
+        "loss_history": _downsample_points(loss_history),
+        "eval_history": _downsample_points(eval_history),
+    }
+
+
+def _read_train_log_metrics(path: Path) -> dict[str, Any]:
+    empty = parse_train_log("")
+    try:
+        st = path.stat()
+    except OSError:
+        return empty
+    if st.st_size <= 0:
+        return empty
+    try:
+        if st.st_size <= _TRAIN_LOG_HEAD_BYTES + _TRAIN_LOG_TAIL_BYTES:
+            text = _decode_log_tail(path, st.st_size, tail_bytes=st.st_size)
+        else:
+            head = _decode_log_head(path, st.st_size, head_bytes=_TRAIN_LOG_HEAD_BYTES)
+            tail = _decode_log_tail(path, st.st_size, tail_bytes=_TRAIN_LOG_TAIL_BYTES)
+            text = head + "\n" + tail
+    except OSError:
+        return empty
+    return parse_train_log(text)
+
+
+def _load_phase2_log_tail(path: Path) -> tuple[bool, list[str], float | None, str | None]:
+    """Read last 35 clean lines of a Phase 2 log, collapsing `\\r` tqdm redraws."""
+    try:
+        st = path.stat()
+    except OSError:
+        return False, [], None, None
+    try:
+        text = _decode_log_tail(path, st.st_size, tail_bytes=_LOG_TAIL_BYTES * 2)
+    except OSError:
+        return False, [], None, None
+    lines = _collapse_cr_lines(text, max_lines=_MAX_PHASE2_LOG_LINES)
+    alert: str | None = None
+    lower_tail = "\n".join(lines).lower()
+    for pat, msg in _PHASE2_ALERT_PATTERNS:
+        if pat in lower_tail:
+            alert = msg
+            break
+    return True, lines, st.st_mtime, alert
+
+
+def _load_gguf_artifacts(outputs_dir: Path) -> list[dict[str, Any]]:
+    artifacts: list[dict[str, Any]] = []
+    try:
+        if not outputs_dir.is_dir():
+            return []
+        paths = sorted(outputs_dir.glob("*.gguf"), key=lambda p: p.name.lower())
+    except OSError:
+        return []
+    for path in paths:
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        artifacts.append(
+            {
+                "name": path.name,
+                "quant": _guess_gguf_quant(path.name),
+                "size_gb": round(st.st_size / (1024**3), 2),
+                "mtime": st.st_mtime,
+            }
+        )
+    return artifacts
+
+
+def _load_eval_report_snapshot(outputs_dir: Path) -> dict[str, Any]:
+    report_path = outputs_dir / "pilot_eval_report.md"
+    try:
+        st = report_path.stat()
+        raw = report_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {"exists": False, "lines": [], "mtime": None}
+    lines = raw.splitlines()[:_MAX_EVAL_REPORT_LINES]
+    return {"exists": True, "lines": lines, "mtime": st.st_mtime}
+
+
+def _collect_phase2_status(
+    *,
+    outputs_dir: Path,
+    now_ts: float,
+    gpu: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Assemble live Phase 2 (WSL2 -> Heretic -> BF16 LoRA SFT -> GGUF+imatrix -> Eval) status."""
+    status_path = outputs_dir / "phase2_status.json"
+    status_json = _load_stats_fallback(status_path)
+    status_mtime: float | None = None
+    try:
+        status_mtime = status_path.stat().st_mtime
+    except OSError:
+        status_mtime = None
+
+    stage_log_info: dict[str, dict[str, Any]] = {}
+    all_mtimes: list[float] = []
+    if status_mtime is not None:
+        all_mtimes.append(status_mtime)
+
+    raw_updated_at = status_json.get("updated_at")
+    if isinstance(raw_updated_at, (int, float)) and math.isfinite(raw_updated_at):
+        all_mtimes.append(float(raw_updated_at))
+
+    for stage_id, _label, log_name, _desc in _PHASE2_STAGES:
+        p = outputs_dir / log_name
+        try:
+            st = p.stat()
+            exists = True
+            mtime: float | None = st.st_mtime
+            size = st.st_size
+            all_mtimes.append(st.st_mtime)
+        except OSError:
+            exists = False
+            mtime = None
+            size = 0
+        stage_log_info[stage_id] = {"exists": exists, "path": p, "log_name": log_name, "mtime": mtime, "size": size}
+
+    gguf_files = _load_gguf_artifacts(outputs_dir)
+    for g in gguf_files:
+        if isinstance(g.get("mtime"), (int, float)):
+            all_mtimes.append(float(g["mtime"]))
+
+    eval_report = _load_eval_report_snapshot(outputs_dir)
+    if eval_report["exists"] and isinstance(eval_report["mtime"], (int, float)):
+        all_mtimes.append(float(eval_report["mtime"]))
+
+    has_any_log = any(info["exists"] for info in stage_log_info.values())
+    active = bool(status_mtime is not None or has_any_log or gguf_files or eval_report["exists"])
+
+    # Determine active stage from phase2_status.json + auto-detection from logs/artifacts.
+    json_stage_raw = str(status_json.get("stage") or "").strip().lower()
+    json_stage_valid = json_stage_raw in (*_PHASE2_STAGE_IDS, "done")
+    json_stage_idx = status_json.get("stage_index")
+
+    detected_idx = 0
+    for idx, stage_id in enumerate(_PHASE2_STAGE_IDS, start=1):
+        if stage_log_info[stage_id]["exists"]:
+            detected_idx = max(detected_idx, idx)
+    if gguf_files:
+        detected_idx = max(detected_idx, 4)
+    if eval_report["exists"]:
+        detected_idx = max(detected_idx, 5)
+
+    is_completed = json_stage_raw == "done"
+    if is_completed:
+        active_stage = "done"
+        active_stage_idx = 5
+    elif json_stage_valid:
+        json_idx = _PHASE2_STAGE_IDS.index(json_stage_raw) + 1
+        # Prefer the further-along stage if artifacts/logs show progression beyond stale status JSON.
+        if detected_idx > json_idx:
+            active_stage_idx = detected_idx
+            active_stage = _PHASE2_STAGE_IDS[detected_idx - 1]
+        else:
+            active_stage_idx = json_idx
+            active_stage = json_stage_raw
+    elif isinstance(json_stage_idx, int) and 1 <= json_stage_idx <= 5:
+        active_stage_idx = max(json_stage_idx, detected_idx)
+        active_stage = _PHASE2_STAGE_IDS[active_stage_idx - 1]
+    elif detected_idx > 0:
+        active_stage_idx = detected_idx
+        active_stage = _PHASE2_STAGE_IDS[detected_idx - 1]
+    else:
+        active_stage = "idle"
+        active_stage_idx = 0
+
+    stages: list[dict[str, Any]] = []
+    for idx, (stage_id, label_ar, log_name, desc_ar) in enumerate(_PHASE2_STAGES, start=1):
+        info = stage_log_info[stage_id]
+        if is_completed:
+            state = "done"
+        elif active_stage_idx == 0:
+            state = "waiting"
+        elif idx < active_stage_idx:
+            state = "done"
+        elif idx == active_stage_idx:
+            state = "active"
+        else:
+            state = "waiting"
+        stages.append(
+            {
+                "id": stage_id,
+                "index": idx,
+                "label_ar": label_ar,
+                "desc_ar": desc_ar,
+                "log_name": log_name,
+                "log_exists": info["exists"],
+                "state": state,
+            }
+        )
+
+    # Pick the active log file to tail (fallback to newest existing Phase 2 log).
+    active_log_info: dict[str, Any] | None = None
+    if active_stage in stage_log_info and stage_log_info[active_stage]["exists"]:
+        active_log_info = stage_log_info[active_stage]
+    else:
+        existing_logs = [info for info in stage_log_info.values() if info["exists"] and info["mtime"] is not None]
+        if existing_logs:
+            active_log_info = max(existing_logs, key=lambda x: float(x["mtime"]))
+
+    active_log_name = active_log_info["log_name"] if active_log_info else _PHASE2_STAGE_LOG_NAMES.get(active_stage, "")
+    log_exists = False
+    log_lines: list[str] = []
+    active_log_mtime: float | None = None
+    log_alert: str | None = None
+    if active_log_info is not None:
+        log_exists, log_lines, active_log_mtime, log_alert = _load_phase2_log_tail(active_log_info["path"])
+
+    train_metrics = _read_train_log_metrics(stage_log_info["sft"]["path"])
+
+    last_updated = max(all_mtimes) if all_mtimes else None
+    seconds_since_update = max(0.0, now_ts - last_updated) if last_updated is not None else None
+    active_log_age = max(0.0, now_ts - active_log_mtime) if active_log_mtime is not None else None
+
+    # Overall Phase 2 health evaluation.
+    gpu_util = gpu.get("util_pct") if isinstance(gpu, dict) else None
+    gpu_temp = gpu.get("temp_c") if isinstance(gpu, dict) else None
+    gpu_busy = isinstance(gpu_util, (int, float)) and gpu_util >= 5.0
+    gpu_hot = isinstance(gpu_temp, (int, float)) and gpu_temp >= _PHASE2_GPU_TEMP_WARN_C
+
+    detail = str(status_json.get("detail") or "").strip()
+    if not active:
+        health = "idle"
+        health_label_ar = "في الانتظار"
+        health_reason_ar = "لم تبدأ المرحلة 2 بعد. ستظهر السجلات والمنحنيات تلقائيًا عند البدء."
+    elif is_completed:
+        health = "completed"
+        health_label_ar = "مكتمل"
+        health_reason_ar = detail or "اكتملت جميع مراحل التدريب والتصدير والتقييم المقارن بنجاح."
+    elif train_metrics["has_oom"] and active_stage == "sft":
+        health = "warning"
+        health_label_ar = "تحذير: OOM"
+        health_reason_ar = "تم رصد CUDA Out of Memory في سجل التدريب (train_sft.log)."
+    elif train_metrics["has_nan"] and active_stage == "sft":
+        health = "warning"
+        health_label_ar = "تحذير: NaN"
+        health_reason_ar = "تم رصد NaN في قيمة خسارة التدريب (loss) — يُنصح بفحص معدل التعلّم."
+    elif log_alert:
+        health = "warning"
+        health_label_ar = "تحذير"
+        health_reason_ar = log_alert
+    elif gpu_hot:
+        health = "warning"
+        health_label_ar = "تحذير حرارة"
+        health_reason_ar = f"حرارة RTX 4090 مرتفعة ({gpu_temp:.0f}°C) — يُفضّل التحقق من التبريد."
+    elif train_metrics["masking_verified"] is False and active_stage == "sft":
+        health = "warning"
+        health_label_ar = "تحذير: Masking"
+        health_reason_ar = "فشل فحص Masking للعينة 0 في سجل التدريب — أوقف وتحقق من القالب."
+    elif seconds_since_update is not None and seconds_since_update > _PHASE2_STALL_IDLE_SEC and not gpu_busy:
+        health = "stalled"
+        health_label_ar = "متوقف"
+        health_reason_ar = "لا يوجد تحديث في السجل لأكثر من 15 دقيقة واستخدام GPU منخفض جدًا."
+    elif seconds_since_update is not None and seconds_since_update > _PHASE2_WARN_IDLE_SEC and not gpu_busy:
+        health = "warning"
+        health_label_ar = "بطء في التحديث"
+        health_reason_ar = f"لم يُسجّل تحديث منذ {int(seconds_since_update // 60)} دقيقة مع GPU خامل."
+    else:
+        health = "running"
+        health_label_ar = "يعمل"
+        health_reason_ar = detail or f"المرحلة النشطة: {_PHASE2_STAGES[max(0, active_stage_idx - 1)][1]}"
+
+    return {
+        "active": active,
+        "health": {
+            "status": health,
+            "label_ar": health_label_ar,
+            "reason_ar": health_reason_ar,
+            "log_alert": log_alert,
+        },
+        "active_stage": active_stage,
+        "active_stage_index": active_stage_idx,
+        "detail": detail,
+        "stages": stages,
+        "timing": {
+            "last_updated": last_updated,
+            "seconds_since_update": round(seconds_since_update, 1) if seconds_since_update is not None else None,
+            "active_log_age_sec": round(active_log_age, 1) if active_log_age is not None else None,
+        },
+        "gpu": gpu,
+        "training": train_metrics,
+        "gguf_files": gguf_files,
+        "eval_report": {
+            "exists": eval_report["exists"],
+            "lines": eval_report["lines"],
+        },
+        "log": {
+            "exists": log_exists,
+            "name": active_log_name,
+            "lines": log_lines,
+        },
+    }
+
+
 def collect_status(
     *,
     sources_path: Path = DEFAULT_SOURCES_PATH,
@@ -715,7 +1311,9 @@ def collect_status(
     rejected_path: Path = DEFAULT_REJECTED_PATH,
     log_path: Path = DEFAULT_LOG_PATH,
     stats_path: Path = DEFAULT_STATS_PATH,
+    outputs_dir: Path | None = None,
     check_process: Callable[[], bool] | None = None,
+    check_gpu: Callable[[], dict[str, Any] | None] | None = None,
     now: float | None = None,
 ) -> dict[str, Any]:
     """Compute a complete, read-only live status snapshot for `/api/status`."""
@@ -803,9 +1401,13 @@ def collect_status(
         train["pair_counts"],
         rejected["pair_counts"],
     )
+    resolved_outputs_dir = outputs_dir if outputs_dir is not None else log_path.parent
+    gpu = collect_gpu_status() if check_gpu is None else check_gpu()
+    phase2 = _collect_phase2_status(outputs_dir=resolved_outputs_dir, now_ts=now_ts, gpu=gpu)
 
     return {
         "timestamp": now_ts,
+        "phase2": phase2,
         "health": {
             "status": health,
             "label_ar": health_label_ar,
@@ -955,6 +1557,8 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     background: var(--surface-2);
   }
   .status-pill.healthy { color: var(--ok); border-color: rgba(92,196,137,0.4); background: var(--ok-dim); }
+  .status-pill.running { color: var(--ok); border-color: rgba(92,196,137,0.4); background: var(--ok-dim); }
+  .status-pill.idle { color: var(--muted); border-color: var(--line); background: var(--surface-2); }
   .status-pill.warning { color: var(--warn); border-color: rgba(232,163,61,0.45); background: var(--warn-dim); }
   .status-pill.stalled { color: var(--err); border-color: rgba(229,97,106,0.45); background: var(--err-dim); }
   .status-pill.completed { color: var(--accent); border-color: var(--accent-border); background: var(--accent-dim); }
@@ -965,12 +1569,295 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     background: currentColor;
     display: inline-block;
   }
-  .status-pill.healthy .dot {
+  .status-pill.healthy .dot,
+  .status-pill.running .dot {
     animation: pulse 1.8s ease-in-out infinite;
   }
   @keyframes pulse {
     0%, 100% { opacity: 1; transform: scale(1); }
     50% { opacity: 0.45; transform: scale(0.86); }
+  }
+
+  /* Segmented Tab Switcher */
+  .tab-bar {
+    display: inline-flex;
+    align-items: center;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 3px;
+    gap: 3px;
+  }
+  .tab-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    padding: 6px 13px;
+    border-radius: 7px;
+    font-size: 12.8px;
+    font-weight: 600;
+    gap: 7px;
+  }
+  .tab-btn:hover {
+    background: var(--surface-2);
+    color: var(--text);
+  }
+  .tab-btn.active {
+    background: var(--accent-dim);
+    color: var(--accent);
+    border-color: var(--accent-border);
+  }
+  .tab-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--faint);
+    display: inline-block;
+  }
+  .tab-dot.running, .tab-dot.healthy { background: var(--ok); animation: pulse 1.8s ease-in-out infinite; }
+  .tab-dot.completed { background: var(--accent); }
+  .tab-dot.warning { background: var(--warn); }
+  .tab-dot.stalled { background: var(--err); }
+
+  .tab-panel {
+    display: none;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .tab-panel.active { display: flex; }
+
+  /* Phase 2: 5-stage Stepper */
+  .stepper {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .step-node {
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    position: relative;
+    transition: border-color 0.2s ease, background 0.2s ease;
+  }
+  .step-node.done {
+    border-color: rgba(92, 196, 137, 0.45);
+    background: rgba(92, 196, 137, 0.08);
+  }
+  .step-node.active {
+    border-color: var(--accent-border);
+    background: var(--accent-dim);
+  }
+  .step-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .step-icon {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    font-weight: 700;
+    border: 1px solid var(--line);
+    color: var(--muted);
+    background: var(--bg);
+    flex-shrink: 0;
+  }
+  .step-node.done .step-icon {
+    color: var(--ok);
+    border-color: rgba(92, 196, 137, 0.55);
+    background: var(--ok-dim);
+  }
+  .step-node.active .step-icon {
+    color: var(--accent-ink);
+    border-color: var(--accent);
+    background: var(--accent);
+    animation: pulse 1.8s ease-in-out infinite;
+  }
+  .step-idx {
+    font-size: 11px;
+    color: var(--faint);
+    font-family: var(--mono);
+    direction: ltr;
+  }
+  .step-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .step-desc {
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .step-log-tag {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--faint);
+    direction: ltr;
+    text-align: right;
+  }
+
+  /* Phase 2: SVG Loss Chart */
+  .chart-wrap {
+    width: 100%;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 12px;
+    min-height: 220px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .chart-svg {
+    width: 100%;
+    height: 220px;
+    display: block;
+    direction: ltr;
+  }
+  .chart-legend {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    font-size: 12px;
+    color: var(--muted);
+    flex-wrap: wrap;
+  }
+  .chart-swatch {
+    display: inline-block;
+    width: 12px;
+    height: 3px;
+    border-radius: 2px;
+    margin-left: 5px;
+    vertical-align: middle;
+  }
+
+  /* Phase 2: GPU / Mini bar + Masking pill + GGUF list + Eval report */
+  .mini-bar-track {
+    width: 100%;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--surface-3);
+    border: 1px solid var(--line);
+    overflow: hidden;
+    margin-top: 8px;
+  }
+  .mini-bar-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #d6aa2f, var(--accent));
+    transition: width 0.35s ease;
+  }
+  .mini-bar-fill.ok {
+    background: linear-gradient(90deg, #47b377, var(--ok));
+  }
+  .mini-bar-fill.warn {
+    background: linear-gradient(90deg, #c98524, var(--warn));
+  }
+  .mini-bar-fill.err {
+    background: var(--err);
+  }
+  .gpu-stats-row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .gpu-stat {
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-variant-numeric: tabular-nums;
+    direction: ltr;
+  }
+  .mask-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    margin-top: 8px;
+    border: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--muted);
+  }
+  .mask-badge.ok { color: var(--ok); border-color: rgba(92,196,137,0.45); background: var(--ok-dim); }
+  .mask-badge.err { color: var(--err); border-color: rgba(229,97,106,0.45); background: var(--err-dim); }
+
+  .gguf-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .gguf-item {
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    padding: 10px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .gguf-name {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text);
+    direction: ltr;
+    word-break: break-all;
+  }
+  .gguf-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .quant-tag {
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 6px;
+    color: var(--accent);
+    border: 1px solid var(--accent-border);
+    background: var(--accent-dim);
+    direction: ltr;
+  }
+  .eval-preview {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+  }
+  .eval-box {
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.5;
+    max-height: 220px;
+    overflow-y: auto;
+    color: #cbd1d8;
+    white-space: pre-wrap;
+    word-break: break-word;
+    direction: ltr;
+    text-align: left;
   }
 
   .controls {
@@ -1507,10 +2394,12 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   @media (max-width: 980px) {
     .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .main-grid, .guide-grid { grid-template-columns: 1fr; }
+    .stepper { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @media (max-width: 560px) {
     .topbar, .container, footer { padding-left: 14px; padding-right: 14px; }
     .kpi-grid { grid-template-columns: 1fr; }
+    .stepper { grid-template-columns: 1fr; }
     .hero-pct { font-size: 30px; }
   }
 </style>
@@ -1519,7 +2408,19 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   <header class="topbar">
     <div class="brand-group">
       <div class="brand">Subloc</div>
-      <div class="brand-sub">لوحة مراقبة التقطير المحلي (RTX 4090)</div>
+      <div class="brand-sub">لوحة مراقبة التقطير والتدريب (RTX 4090)</div>
+      <nav class="tab-bar" role="tablist" aria-label="مراحل التدريب">
+        <button id="tab-btn-phase1" class="tab-btn active" type="button" role="tab"
+                data-tab="phase1" aria-selected="true" aria-controls="panel-phase1">
+          <span id="tab-dot-phase1" class="tab-dot"></span>
+          <span>المرحلة 1 · التقطير</span>
+        </button>
+        <button id="tab-btn-phase2" class="tab-btn" type="button" role="tab"
+                data-tab="phase2" aria-selected="false" aria-controls="panel-phase2">
+          <span id="tab-dot-phase2" class="tab-dot"></span>
+          <span>المرحلة 2 · التدريب وGGUF</span>
+        </button>
+      </nav>
       <div id="health-pill" class="status-pill">
         <span class="dot"></span>
         <span id="health-label">جارٍ التحقق...</span>
@@ -1537,6 +2438,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   </header>
 
   <main class="container">
+    <div id="panel-phase1" class="tab-panel active" role="tabpanel" aria-labelledby="tab-btn-phase1">
     <div id="alert-banner" class="alert-banner" role="alert">
       <div>
         <span id="alert-title" class="alert-title">تنبيه</span>
@@ -1864,19 +2766,274 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
       </div>
       <div id="log-box" class="log-box">جارٍ قراءة السجل...</div>
     </section>
+    </div>
+
+    <!-- ==================== TAB 2: PHASE 2 (TRAINING & GGUF) ==================== -->
+    <div id="panel-phase2" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-phase2">
+      <div id="p2-alert-banner" class="alert-banner" role="alert">
+        <div>
+          <span id="p2-alert-title" class="alert-title">تنبيه</span>
+          <span id="p2-alert-text"></span>
+        </div>
+      </div>
+
+      <!-- Phase 2 Interactive Arabic Guide -->
+      <section id="p2-guide-panel" class="card guide-panel" aria-label="دليل مراقبة المرحلة 2">
+        <div class="guide-header">
+          <h2>؟ اشرح لي ما أراه — دليل المرحلة 2 (التدريب والتصدير)</h2>
+          <button id="p2-guide-close" type="button">إغلاق الدليل</button>
+        </div>
+        <div class="guide-grid">
+          <div class="guide-box">
+            <h3>1. كيف أعرف أن التدريب يشتغل صح؟</h3>
+            <ul class="guide-checks">
+              <li>
+                <span class="chk-dot" id="p2-chk-loss"></span>
+                <span><strong>Train Loss:</strong> يبدأ عاليًا (~13–15 في Gemma 4)
+                  ثم ينزل تدريجيًا نحو <code dir="ltr">&lt; 1.5</code>.</span>
+              </li>
+              <li>
+                <span class="chk-dot" id="p2-chk-eval"></span>
+                <span><strong>Eval Loss:</strong> قريب من <em>Train Loss</em> ولا يقفز للأعلى
+                  — هذا يعني أن النموذج يتعلّم بدون <strong>Overfitting</strong>.</span>
+              </li>
+              <li>
+                <span class="chk-dot" id="p2-chk-gpu"></span>
+                <span><strong>RTX 4090:</strong> VRAM ثابت تقريبًا (~16–18 GB أثناء LoRA)
+                  وحرارة طبيعية <code dir="ltr">&lt; 82°C</code>.</span>
+              </li>
+              <li>
+                <span class="chk-dot" id="p2-chk-mask"></span>
+                <span><strong>فحص الـ Masking:</strong> علامة ✓ تعني أن التدريب يتعلّم الردود العربية
+                  فقط (<code dir="ltr">assistant JSON</code>) بدون حفظ الـ Prompt.</span>
+              </li>
+            </ul>
+          </div>
+
+          <div class="guide-box">
+            <h3>2. متى أتدخل؟</h3>
+            <ul class="guide-checks">
+              <li>
+                <span class="chk-dot err"></span>
+                <span>ظهور <code dir="ltr">CUDA OOM</code> (نفاد ذاكرة الكرت) في السجل المباشر.</span>
+              </li>
+              <li>
+                <span class="chk-dot err"></span>
+                <span>ظهور <code dir="ltr">NaN loss</code> — يعني عدم استقرار التدريب ويستدعي خفض LR.</span>
+              </li>
+              <li>
+                <span class="chk-dot warn"></span>
+                <span>حرارة كرت الشاشة فوق <code dir="ltr">85°C</code> لفترة مستمرة.</span>
+              </li>
+              <li>
+                <span class="chk-dot err"></span>
+                <span>توقف اللوق لأكثر من <strong>15 دقيقة</strong> مع GPU بنسبة <code dir="ltr">0%</code>.</span>
+              </li>
+            </ul>
+          </div>
+
+          <div class="guide-box full">
+            <h3>3. وش معنى المراحل الخمس؟</h3>
+            <div class="codes-grid">
+              <div class="code-item">
+                <code>1. WSL2 + llama.cpp</code>
+                <div>تجهيز بيئة Linux السريعة (PyTorch + Unsloth) وبناء أدوات التحويل والتكميم.</div>
+              </div>
+              <div class="code-item">
+                <code>2. Heretic &amp; KL Divergence</code>
+                <div>إزالة الرفض المفرط قبل التدريب مع إبقاء
+                  <strong>KL Divergence</strong> منخفضًا حتى لا ينحرف أسلوب النموذج.</div>
+              </div>
+              <div class="code-item">
+                <code>3. BF16 LoRA SFT</code>
+                <div>تدريب محوّلات LoRA بدقة BF16 على بيانات التقطير النظيفة
+                  مع إخفاء الـ Prompt (Response-only Masking).</div>
+              </div>
+              <div class="code-item">
+                <code>4. GGUF + imatrix</code>
+                <div>دمج الأوزان وتحويلها لصيغة Subloc وتكميمها
+                  بمصفوفة أهمية متعددة اللغات للحفاظ على جودة العربية.</div>
+              </div>
+              <div class="code-item">
+                <code>5. التقييم المقارن</code>
+                <div>اختبار النموذج الجديد وجهًا لوجه ضد النموذج الأساسي
+                  داخل Subloc على أسطر تقييم محجوبة لم يرها أبدًا.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5-Stage Stepper Card -->
+      <section class="card" data-card="p2-stepper">
+        <div class="card-head">
+          <div class="card-title">
+            <span>مراحل البناء والتدريب (المرحلة 2)</span>
+            <button class="info-badge" type="button" data-help="p2-help-stepper" title="اشرح هذه البطاقة">؟</button>
+          </div>
+          <div class="chip-row">
+            <span class="chip">المرحلة النشطة: <strong id="p2-active-stage-chip">—</strong></span>
+            <span class="chip">آخر تحديث: <strong id="p2-last-updated">—</strong></span>
+          </div>
+        </div>
+        <div id="p2-help-stepper" class="inline-help">
+          مسار المرحلة 2 من 5 خطوات متتالية: تجهيز WSL2 ← إزالة الرفض (Heretic)
+          ← تدريب SFT ← تكميم GGUF مع imatrix ← التقييم المقارن داخل Subloc.
+          تتحدث الحالة تلقائيًا من <code dir="ltr">phase2_status.json</code> وملفات السجل.
+        </div>
+        <div id="p2-stepper" class="stepper"></div>
+      </section>
+
+      <!-- Phase 2 KPI Cards -->
+      <section class="kpi-grid">
+        <div class="card" data-card="p2-kpi-state">
+          <div class="card-head">
+            <div class="card-title">
+              <span>حالة المرحلة</span>
+              <button class="info-badge" type="button" data-help="p2-help-state" title="اشرح هذه البطاقة">؟</button>
+            </div>
+          </div>
+          <div id="p2-help-state" class="inline-help">
+            ملخص الحالة الحالية للمرحلة 2 اعتمادًا على حداثة السجلات، نشاط GPU، وفحص أخطاء OOM وNaN والحرارة.
+          </div>
+          <div id="p2-kpi-state" class="kpi-value">—</div>
+          <div id="p2-kpi-state-detail" class="kpi-detail">في انتظار بدء المرحلة 2</div>
+        </div>
+
+        <div class="card" data-card="p2-kpi-gpu">
+          <div class="card-head">
+            <div class="card-title">
+              <span>كرت الشاشة RTX 4090</span>
+              <button class="info-badge" type="button" data-help="p2-help-gpu" title="اشرح هذه البطاقة">؟</button>
+            </div>
+          </div>
+          <div id="p2-help-gpu" class="inline-help">
+            قراءة مباشرة من <code dir="ltr">nvidia-smi</code>: الذاكرة المستخدمة (VRAM)،
+            نسبة الانشغال، الحرارة (الطبيعي &lt; 82°C)، والطاقة.
+          </div>
+          <div id="p2-kpi-gpu" class="kpi-value accent">—</div>
+          <div id="p2-kpi-gpu-detail" class="kpi-detail">جارٍ قراءة بيانات كرت الشاشة...</div>
+          <div class="mini-bar-track"><div id="p2-vram-bar" class="mini-bar-fill" style="width:0%"></div></div>
+          <div id="p2-gpu-chips" class="gpu-stats-row"></div>
+        </div>
+
+        <div class="card" data-card="p2-kpi-train">
+          <div class="card-head">
+            <div class="card-title">
+              <span>تقدم التدريب</span>
+              <button class="info-badge" type="button" data-help="p2-help-train" title="اشرح هذه البطاقة">؟</button>
+            </div>
+          </div>
+          <div id="p2-help-train" class="inline-help">
+            الخطوة الحالية (Step) من إجمالي خطوات التدريب، رقم الدورة (Epoch)،
+            والوقت المتبقي المأخوذ مباشرةً من شريط التقدم في <code dir="ltr">train_sft.log</code>.
+          </div>
+          <div id="p2-kpi-step" class="kpi-value">—</div>
+          <div id="p2-kpi-step-detail" class="kpi-detail">في انتظار بدء تدريب SFT</div>
+          <div class="mini-bar-track"><div id="p2-step-bar" class="mini-bar-fill ok" style="width:0%"></div></div>
+        </div>
+
+        <div class="card" data-card="p2-kpi-loss">
+          <div class="card-head">
+            <div class="card-title">
+              <span>خسارة التدريب</span>
+              <button class="info-badge" type="button" data-help="p2-help-loss" title="اشرح هذه البطاقة">؟</button>
+            </div>
+          </div>
+          <div id="p2-help-loss" class="inline-help">
+            قيمة <strong>Train Loss</strong> و<strong>Eval Loss</strong> ومعدل التعلّم (LR)
+            مع نتيجة فحص <strong>Masking</strong> للعينة 0 (يجب أن يكون ✓ قبل بداية التعلّم).
+          </div>
+          <div id="p2-kpi-loss" class="kpi-value accent">—</div>
+          <div id="p2-kpi-loss-detail" class="kpi-detail">Eval Loss: —</div>
+          <div id="p2-mask-badge" class="mask-badge">فحص Masking: في الانتظار</div>
+        </div>
+      </section>
+
+      <!-- Live SVG Loss Curve Chart -->
+      <section class="card" data-card="p2-chart">
+        <div class="card-head">
+          <div class="card-title">
+            <span>منحنى خسارة التدريب (Loss Curve)</span>
+            <button class="info-badge" type="button" data-help="p2-help-chart" title="اشرح هذه البطاقة">؟</button>
+          </div>
+          <div class="chart-legend">
+            <span><span class="chart-swatch" style="background:var(--accent)"></span>Train Loss</span>
+            <span><span class="chart-swatch" style="background:var(--ok)"></span>Eval Loss</span>
+            <span id="p2-chart-points" class="card-sub">0 نقطة</span>
+          </div>
+        </div>
+        <div id="p2-help-chart" class="inline-help">
+          الخط الأصفر هو خطأ التدريب (<code dir="ltr">train_loss</code>)
+          والأخضر هو خطأ التقييم على بيانات لم يرها النموذج (<code dir="ltr">eval_loss</code>).
+          المنحنى الصحي ينزل بسلاسة ويتقارب الخطان معًا بدون ارتفاع مفاجئ في الأخضر.
+        </div>
+        <div id="p2-loss-chart" class="chart-wrap">
+          <div class="empty">في انتظار تسجيل أول نقاط خسارة في train_sft.log...</div>
+        </div>
+      </section>
+
+      <!-- Bottom 2-column grid: GGUF outputs + Live Stage Log -->
+      <section class="main-grid">
+        <div class="card" data-card="p2-gguf">
+          <div class="card-head">
+            <div class="card-title">
+              <span>ملفات GGUF الناتجة والتقييم</span>
+              <button class="info-badge" type="button" data-help="p2-help-gguf" title="اشرح هذه البطاقة">؟</button>
+            </div>
+            <span id="p2-gguf-count" class="card-sub">0 ملف</span>
+          </div>
+          <div id="p2-help-gguf" class="inline-help">
+            يعرض نماذج GGUF الجاهزة في <code dir="ltr">Finetune/outputs/</code>
+            (مثل <code dir="ltr">Q4_K_M</code> و<code dir="ltr">Q6_K</code>) مع حجمها وجاهزيتها،
+            وملخص تقرير التقييم المقارن فور انتهائه.
+          </div>
+          <div id="p2-gguf-list" class="gguf-list">
+            <div class="empty">لم يتم تصدير ملفات GGUF بعد.</div>
+          </div>
+          <div id="p2-eval-wrap" class="eval-preview" style="display:none;">
+            <div class="card-sub" style="margin-bottom:6px;">
+              ملخص التقييم المقارن (<code dir="ltr">pilot_eval_report.md</code> — أول 40 سطرًا)
+            </div>
+            <div id="p2-eval-box" class="eval-box"></div>
+          </div>
+        </div>
+
+        <div class="card" data-card="p2-log">
+          <div class="card-head">
+            <div class="card-title">
+              <span>السجل المباشر للمرحلة
+                (<code id="p2-log-name" dir="ltr" style="font-family:var(--mono);font-size:13px;">—</code>)</span>
+              <button class="info-badge" type="button" data-help="p2-help-log" title="اشرح هذه البطاقة">؟</button>
+            </div>
+            <span class="card-sub">آخر 35 سطرًا</span>
+          </div>
+          <div id="p2-help-log" class="inline-help">
+            آخر 35 سطرًا من سجل المرحلة النشطة بعد تنظيف تحديثات <code dir="ltr">tqdm</code> لتظهر بوضوح.
+            السطور الحمراء تنبّه لأخطاء مثل <code dir="ltr">OOM</code>
+            أو <code dir="ltr">NaN</code> أو <code dir="ltr">Traceback</code>.
+          </div>
+          <div id="p2-log-box" class="log-box">لا توجد سجلات للمرحلة 2 حتى الآن.</div>
+        </div>
+      </section>
+    </div>
   </main>
 
   <footer>
-    <span>وضع القراءة فقط 100% — لا يعدّل أو يقفل أي ملف أثناء عمل <code dir="ltr">distill_local.py</code></span>
+    <span>وضع القراءة فقط 100% — لا يعدّل أو يقفل أي ملف أثناء عمل
+      <code dir="ltr">distill_local.py</code> أو التدريب</span>
     <span>يعمل محليًا على <code dir="ltr">127.0.0.1</code> بدون اتصال خارجي</span>
   </footer>
 
 <script>
 (() => {
   const POLL_MS = 3000;
+  const SVG_NS = "http://www.w3.org/2000/svg";
   let paused = false;
   let timer = null;
   let guideOpen = false;
+  let activeTab = "phase1";
+  let userPickedTab = false;
   let lastData = null;
 
   const $ = (id) => document.getElementById(id);
@@ -1916,22 +3073,67 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     return node;
   }
 
-  function toggleGuide(forceState) {
-    guideOpen = typeof forceState === "boolean" ? forceState : !guideOpen;
-    $("guide-panel").classList.toggle("open", guideOpen);
+  function svgEl(tag, attrs) {
+    const node = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      Object.keys(attrs).forEach((k) => node.setAttribute(k, String(attrs[k])));
+    }
+    return node;
+  }
+
+  function syncTopHealthPill() {
+    if (!lastData) return;
+    const p1 = lastData.health || {};
+    const p2 = (lastData.phase2 || {}).health || {};
+    const h = activeTab === "phase2" ? p2 : p1;
+    $("health-pill").className = `status-pill ${h.status || "idle"}`;
+    $("health-label").textContent = h.label_ar || "غير معروف";
+  }
+
+  function setTab(tab, byUser) {
+    if (byUser) userPickedTab = true;
+    activeTab = tab === "phase2" ? "phase2" : "phase1";
+    const isP2 = activeTab === "phase2";
+
+    $("tab-btn-phase1").classList.toggle("active", !isP2);
+    $("tab-btn-phase1").setAttribute("aria-selected", String(!isP2));
+    $("panel-phase1").classList.toggle("active", !isP2);
+
+    $("tab-btn-phase2").classList.toggle("active", isP2);
+    $("tab-btn-phase2").setAttribute("aria-selected", String(isP2));
+    $("panel-phase2").classList.toggle("active", isP2);
+
+    syncTopHealthPill();
+    applyGuideState();
+  }
+
+  function applyGuideState() {
+    const p1Panel = $("guide-panel");
+    const p2Panel = $("p2-guide-panel");
+    p1Panel.classList.toggle("open", guideOpen && activeTab === "phase1");
+    p2Panel.classList.toggle("open", guideOpen && activeTab === "phase2");
     $("guide-toggle").classList.toggle("active", guideOpen);
     $("guide-toggle").setAttribute("aria-expanded", String(guideOpen));
 
+    const activePanel = activeTab === "phase2" ? $("panel-phase2") : $("panel-phase1");
     document.querySelectorAll(".inline-help").forEach((box) => {
-      box.classList.toggle("open", guideOpen);
+      box.classList.toggle("open", guideOpen && activePanel.contains(box));
     });
     document.querySelectorAll(".info-badge").forEach((btn) => {
-      btn.classList.toggle("active", guideOpen);
+      btn.classList.toggle("active", guideOpen && activePanel.contains(btn));
     });
   }
 
+  function toggleGuide(forceState) {
+    guideOpen = typeof forceState === "boolean" ? forceState : !guideOpen;
+    applyGuideState();
+  }
+
+  $("tab-btn-phase1").addEventListener("click", () => setTab("phase1", true));
+  $("tab-btn-phase2").addEventListener("click", () => setTab("phase2", true));
   $("guide-toggle").addEventListener("click", () => toggleGuide());
   $("guide-close").addEventListener("click", () => toggleGuide(false));
+  $("p2-guide-close").addEventListener("click", () => toggleGuide(false));
 
   document.querySelectorAll(".info-badge").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1981,6 +3183,353 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     setDot("chk-samples", samples.length > 0 ? "ok" : "");
   }
 
+  function renderLossChart(lossHist, evalHist) {
+    const container = $("p2-loss-chart");
+    container.textContent = "";
+    const ptsT = Array.isArray(lossHist) ? lossHist : [];
+    const ptsE = Array.isArray(evalHist) ? evalHist : [];
+    $("p2-chart-points").textContent = `${fmtInt(ptsT.length)} train • ${fmtInt(ptsE.length)} eval`;
+
+    const allPts = ptsT.concat(ptsE);
+    if (!allPts.length) {
+      container.appendChild(el("div", "empty", "في انتظار تسجيل أول نقاط خسارة في train_sft.log..."));
+      return;
+    }
+
+    const W = 780;
+    const H = 220;
+    const padL = 52;
+    const padR = 18;
+    const padT = 18;
+    const padB = 30;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const xs = allPts.map((p) => Number(p.step));
+    const ys = allPts.map((p) => Number(p.loss));
+    let minX = Math.min(...xs);
+    let maxX = Math.max(...xs);
+    if (minX === maxX) {
+      minX = Math.max(0, minX - 1);
+      maxX = maxX + 1;
+    }
+    let minY = Math.min(...ys);
+    let maxY = Math.max(...ys);
+    if (minY === maxY) {
+      minY = Math.max(0, minY - 0.5);
+      maxY = maxY + 0.5;
+    } else {
+      const margin = (maxY - minY) * 0.1;
+      minY = Math.max(0, minY - margin);
+      maxY = maxY + margin;
+    }
+
+    const xOf = (v) => padL + ((v - minX) / (maxX - minX)) * plotW;
+    const yOf = (v) => padT + (1 - (v - minY) / (maxY - minY)) * plotH;
+
+    const svg = svgEl("svg", {
+      viewBox: `0 0 ${W} ${H}`,
+      class: "chart-svg",
+      role: "img",
+      "aria-label": "منحنى خسارة التدريب والتقييم",
+    });
+
+    // Horizontal grid lines + Y labels
+    const ticks = 4;
+    for (let i = 0; i <= ticks; i++) {
+      const frac = i / ticks;
+      const yVal = maxY - frac * (maxY - minY);
+      const yPos = padT + frac * plotH;
+      svg.appendChild(svgEl("line", {
+        x1: padL, y1: yPos.toFixed(1), x2: W - padR, y2: yPos.toFixed(1),
+        stroke: "#2b2f35", "stroke-width": 1, "stroke-dasharray": i === ticks ? "" : "3,4",
+      }));
+      const lbl = svgEl("text", {
+        x: padL - 8, y: (yPos + 4).toFixed(1),
+        fill: "#8a9098", "font-size": 11, "text-anchor": "end",
+        "font-family": "IBM Plex Mono, Consolas, monospace",
+      });
+      lbl.textContent = yVal.toFixed(yVal >= 10 ? 1 : 2);
+      svg.appendChild(lbl);
+    }
+
+    // X axis min / mid / max labels
+    const xTicks = [minX, Math.round((minX + maxX) / 2), maxX];
+    const seenX = new Set();
+    xTicks.forEach((xv) => {
+      if (seenX.has(xv)) return;
+      seenX.add(xv);
+      const xPos = xOf(xv);
+      const lbl = svgEl("text", {
+        x: xPos.toFixed(1), y: H - 8,
+        fill: "#8a9098", "font-size": 11, "text-anchor": "middle",
+        "font-family": "IBM Plex Mono, Consolas, monospace",
+      });
+      lbl.textContent = `step ${Math.round(xv)}`;
+      svg.appendChild(lbl);
+    });
+
+    const buildPath = (pts) => pts.map((p, idx) =>
+      `${idx === 0 ? "M" : "L"} ${xOf(Number(p.step)).toFixed(1)} ${yOf(Number(p.loss)).toFixed(1)}`
+    ).join(" ");
+
+    if (ptsT.length >= 2) {
+      svg.appendChild(svgEl("path", {
+        d: buildPath(ptsT), fill: "none", stroke: "#f5c542",
+        "stroke-width": 2.4, "stroke-linejoin": "round", "stroke-linecap": "round",
+      }));
+    }
+    if (ptsT.length >= 1) {
+      const lastT = ptsT[ptsT.length - 1];
+      svg.appendChild(svgEl("circle", {
+        cx: xOf(Number(lastT.step)).toFixed(1),
+        cy: yOf(Number(lastT.loss)).toFixed(1),
+        r: 4, fill: "#f5c542", stroke: "#0d0e10", "stroke-width": 1.5,
+      }));
+    }
+
+    if (ptsE.length >= 2) {
+      svg.appendChild(svgEl("path", {
+        d: buildPath(ptsE), fill: "none", stroke: "#5cc489",
+        "stroke-width": 2.2, "stroke-linejoin": "round", "stroke-linecap": "round",
+      }));
+    }
+    ptsE.forEach((pe) => {
+      svg.appendChild(svgEl("circle", {
+        cx: xOf(Number(pe.step)).toFixed(1),
+        cy: yOf(Number(pe.loss)).toFixed(1),
+        r: 3.6, fill: "#5cc489", stroke: "#0d0e10", "stroke-width": 1.4,
+      }));
+    });
+
+    container.appendChild(svg);
+  }
+
+  function renderPhase2(p2) {
+    const h = p2.health || {};
+    const stages = p2.stages || [];
+    const gpu = p2.gpu || null;
+    const tr = p2.training || {};
+    const timing = p2.timing || {};
+    const ggufs = p2.gguf_files || [];
+    const evalRep = p2.eval_report || {};
+    const log = p2.log || {};
+
+    $("tab-dot-phase2").className = `tab-dot ${h.status || ""}`;
+
+    // Alert banner
+    const banner = $("p2-alert-banner");
+    if (h.status === "warning" || h.status === "stalled" || h.status === "completed") {
+      const mod = h.status === "stalled" ? " err" : h.status === "completed" ? " ok" : "";
+      banner.className = "alert-banner visible" + mod;
+      const prefix = h.status === "completed"
+        ? "اكتملت المرحلة 2: "
+        : h.status === "stalled" ? "تحذير توقّف: " : "تنبيه: ";
+      $("p2-alert-title").textContent = prefix;
+      $("p2-alert-text").textContent = h.reason_ar || "";
+    } else {
+      banner.className = "alert-banner";
+    }
+
+    // Active stage label + last update
+    const stageNames = {
+      setup: "1/5 إعداد WSL2",
+      heretic: "2/5 Heretic",
+      sft: "3/5 BF16 LoRA SFT",
+      export: "4/5 GGUF + imatrix",
+      eval: "5/5 التقييم",
+      done: "مكتمل (5/5)",
+      idle: "في الانتظار",
+    };
+    $("p2-active-stage-chip").textContent = stageNames[p2.active_stage] || p2.active_stage || "—";
+    $("p2-last-updated").textContent = fmtAge(timing.seconds_since_update);
+
+    // 5-Stage Stepper
+    const stepper = $("p2-stepper");
+    stepper.textContent = "";
+    stages.forEach((st) => {
+      const node = el("div", `step-node ${st.state || "waiting"}`);
+      const head = el("div", "step-head");
+      const iconChar = st.state === "done" ? "✓" : st.state === "active" ? "●" : "○";
+      head.appendChild(el("span", "step-icon", iconChar));
+      head.appendChild(el("span", "step-idx", `Stage ${st.index}/5`));
+      node.appendChild(head);
+      node.appendChild(el("div", "step-title", st.label_ar || st.id));
+      node.appendChild(el("div", "step-desc", st.desc_ar || ""));
+      node.appendChild(el("div", "step-log-tag", st.log_name || ""));
+      stepper.appendChild(node);
+    });
+
+    // KPI 1: State
+    const stateEl = $("p2-kpi-state");
+    stateEl.textContent = h.label_ar || "في الانتظار";
+    const stateCls = h.status === "running" ? "ok"
+      : h.status === "completed" ? "accent"
+        : h.status === "warning" ? "warn"
+          : h.status === "stalled" ? "err" : "";
+    stateEl.className = `kpi-value ${stateCls}`;
+    $("p2-kpi-state-detail").textContent = h.reason_ar || "—";
+
+    // KPI 2: GPU Telemetry
+    const gpuEl = $("p2-kpi-gpu");
+    const gpuChips = $("p2-gpu-chips");
+    gpuChips.textContent = "";
+    const vramBar = $("p2-vram-bar");
+    if (gpu) {
+      const used = Number(gpu.vram_used_gb || 0);
+      const total = Number(gpu.vram_total_gb || 0);
+      const util = gpu.util_pct !== null && gpu.util_pct !== undefined ? `${Number(gpu.util_pct).toFixed(0)}%` : "—";
+      const temp = gpu.temp_c !== null && gpu.temp_c !== undefined ? Number(gpu.temp_c) : null;
+      const power = gpu.power_w !== null && gpu.power_w !== undefined ? `${Number(gpu.power_w).toFixed(0)} W` : "—";
+      gpuEl.textContent = `${used.toFixed(1)} / ${total.toFixed(1)} GB`;
+      const gpuCls = temp !== null && temp >= 85 ? "err" : temp !== null && temp >= 80 ? "warn" : "accent";
+      gpuEl.className = "kpi-value " + gpuCls;
+      $("p2-kpi-gpu-detail").textContent = `${gpu.name || "GPU"} • VRAM ${Number(gpu.vram_pct || 0).toFixed(0)}%`;
+      const vramPct = Number(gpu.vram_pct || 0);
+      vramBar.style.width = `${Math.min(100, vramPct)}%`;
+      vramBar.className = "mini-bar-fill " + (vramPct >= 95 ? "err" : vramPct >= 85 ? "warn" : "");
+      gpuChips.appendChild(el("span", "gpu-stat", `GPU ${util}`));
+      gpuChips.appendChild(el("span", "gpu-stat", temp !== null ? `${temp.toFixed(0)}°C` : "—°C"));
+      gpuChips.appendChild(el("span", "gpu-stat", power));
+    } else {
+      gpuEl.textContent = "غير متاح";
+      gpuEl.className = "kpi-value";
+      $("p2-kpi-gpu-detail").textContent = "لم تتوفر قراءة nvidia-smi";
+      vramBar.style.width = "0%";
+    }
+
+    // KPI 3: Training Progress
+    const stepEl = $("p2-kpi-step");
+    const stepBar = $("p2-step-bar");
+    if (tr.step !== null && tr.step !== undefined && tr.total_steps) {
+      stepEl.textContent = `${fmtInt(tr.step)} / ${fmtInt(tr.total_steps)}`;
+      stepEl.className = "kpi-value ok";
+      const epochTxt = tr.epoch !== null && tr.epoch !== undefined ? `Epoch ${Number(tr.epoch).toFixed(2)}` : "Epoch —";
+      const etaTxt = tr.eta_text ? `ETA ${tr.eta_text}` : "ETA —";
+      $("p2-kpi-step-detail").textContent = `${epochTxt} • ${etaTxt} • ${Number(tr.progress_pct || 0).toFixed(1)}%`;
+      stepBar.style.width = `${Math.min(100, Number(tr.progress_pct || 0))}%`;
+    } else if (tr.step !== null && tr.step !== undefined) {
+      stepEl.textContent = `Step ${fmtInt(tr.step)}`;
+      stepEl.className = "kpi-value ok";
+      const epDetail = tr.epoch !== null && tr.epoch !== undefined
+        ? `Epoch ${Number(tr.epoch).toFixed(2)}` : "جارٍ التدريب";
+      $("p2-kpi-step-detail").textContent = epDetail;
+      stepBar.style.width = "0%";
+    } else {
+      stepEl.textContent = "—";
+      stepEl.className = "kpi-value";
+      $("p2-kpi-step-detail").textContent = "في انتظار بدء تدريب SFT";
+      stepBar.style.width = "0%";
+    }
+
+    // KPI 4: Training Loss & Masking Check
+    const lossEl = $("p2-kpi-loss");
+    if (tr.has_nan) {
+      lossEl.textContent = "NaN!";
+      lossEl.className = "kpi-value err";
+    } else if (tr.latest_loss !== null && tr.latest_loss !== undefined) {
+      lossEl.textContent = Number(tr.latest_loss).toFixed(3);
+      lossEl.className = "kpi-value " + (Number(tr.latest_loss) <= 1.5 ? "ok" : "accent");
+    } else {
+      lossEl.textContent = "—";
+      lossEl.className = "kpi-value";
+    }
+    const evalTxt = tr.latest_eval_loss !== null && tr.latest_eval_loss !== undefined
+      ? Number(tr.latest_eval_loss).toFixed(3) : "—";
+    const lrTxt = tr.learning_rate !== null && tr.learning_rate !== undefined
+      ? Number(tr.learning_rate).toExponential(2) : "—";
+    $("p2-kpi-loss-detail").textContent = `Eval: ${evalTxt} • LR: ${lrTxt}`;
+
+    const maskBadge = $("p2-mask-badge");
+    if (tr.masking_verified === true) {
+      maskBadge.textContent = "فحص Masking: ✓ موثّق";
+      maskBadge.className = "mask-badge ok";
+    } else if (tr.masking_verified === false) {
+      maskBadge.textContent = "فحص Masking: ✗ فشل";
+      maskBadge.className = "mask-badge err";
+    } else {
+      maskBadge.textContent = "فحص Masking: في الانتظار";
+      maskBadge.className = "mask-badge";
+    }
+
+    // SVG Loss Curve
+    renderLossChart(tr.loss_history, tr.eval_history);
+
+    // GGUF Outputs
+    $("p2-gguf-count").textContent = `${fmtInt(ggufs.length)} ملف`;
+    const ggufWrap = $("p2-gguf-list");
+    ggufWrap.textContent = "";
+    if (!ggufs.length) {
+      ggufWrap.appendChild(el("div", "empty", "لم يتم تصدير ملفات GGUF بعد."));
+    } else {
+      ggufs.forEach((g) => {
+        const row = el("div", "gguf-item");
+        row.appendChild(el("span", "gguf-name", g.name || "model.gguf"));
+        const meta = el("div", "gguf-meta");
+        meta.appendChild(el("span", "quant-tag", g.quant || "GGUF"));
+        meta.appendChild(el("span", "", `${Number(g.size_gb || 0).toFixed(2)} GB`));
+        meta.appendChild(el("span", "", "جاهز ✓"));
+        row.appendChild(meta);
+        ggufWrap.appendChild(row);
+      });
+    }
+
+    // Eval Report Snapshot
+    const evalWrap = $("p2-eval-wrap");
+    if (evalRep.exists && Array.isArray(evalRep.lines) && evalRep.lines.length) {
+      evalWrap.style.display = "block";
+      $("p2-eval-box").textContent = evalRep.lines.join("\n");
+    } else {
+      evalWrap.style.display = "none";
+    }
+
+    // Live Stage Log
+    $("p2-log-name").textContent = log.name || "—";
+    const p2LogBox = $("p2-log-box");
+    const wasBottom = p2LogBox.scrollHeight - p2LogBox.scrollTop - p2LogBox.clientHeight < 40;
+    p2LogBox.textContent = "";
+    const p2Lines = log.lines || [];
+    if (!p2Lines.length) {
+      p2LogBox.textContent = "لا توجد أسطر في سجل المرحلة النشطة حتى الآن.";
+    } else {
+      p2Lines.forEach((line) => {
+        let cls = "log-line";
+        const low = line.toLowerCase();
+        const isErr = low.includes("out of memory") || low.includes("cuda error")
+          || low.includes("nan loss") || low.includes("traceback") || low.includes("runtimeerror");
+        if (isErr) {
+          cls += " err";
+        } else if (low.includes("'loss'") || low.includes('"loss"') || low.includes("eval_loss")
+          || low.includes("it/s") || low.includes("s/it")) {
+          cls += " prog";
+        } else if (line.includes("===") || line.startsWith("Stage") || line.startsWith("MANDATORY")) {
+          cls += " head";
+        }
+        p2LogBox.appendChild(el("div", cls, line));
+      });
+      if (wasBottom) p2LogBox.scrollTop = p2LogBox.scrollHeight;
+    }
+
+    // Guide check dots
+    const setDot = (id, state) => {
+      const node = $(id);
+      if (!node) return;
+      node.className = "chk-dot" + (state ? " " + state : "");
+    };
+    setDot("p2-chk-loss", tr.has_nan ? "err" : tr.latest_loss === null ? "" : tr.latest_loss <= 2.5 ? "ok" : "warn");
+    if (tr.latest_eval_loss !== null && tr.latest_loss !== null) {
+      setDot("p2-chk-eval", tr.latest_eval_loss <= tr.latest_loss + 0.6 ? "ok" : "warn");
+    } else {
+      setDot("p2-chk-eval", "");
+    }
+    if (gpu && gpu.temp_c !== null && gpu.temp_c !== undefined) {
+      setDot("p2-chk-gpu", gpu.temp_c >= 85 ? "err" : gpu.temp_c >= 82 ? "warn" : "ok");
+    } else {
+      setDot("p2-chk-gpu", "");
+    }
+    setDot("p2-chk-mask", tr.masking_verified === true ? "ok" : tr.masking_verified === false ? "err" : "");
+  }
+
   function render(data) {
     lastData = data;
     const health = data.health || {};
@@ -1992,11 +3541,16 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     const languages = data.languages || [];
     const samples = data.samples || [];
     const log = data.log || {};
+    const p2 = data.phase2 || {};
 
-    // Top health pill
-    const pill = $("health-pill");
-    pill.className = `status-pill ${health.status || ""}`;
-    $("health-label").textContent = health.label_ar || "غير معروف";
+    // Auto-select Phase 2 tab on first load if Phase 2 has started
+    if (!userPickedTab) {
+      setTab(p2.active ? "phase2" : "phase1", false);
+    }
+
+    $("tab-dot-phase1").className = `tab-dot ${health.status || ""}`;
+    renderPhase2(p2);
+    syncTopHealthPill();
 
     // Alert banner
     const banner = $("alert-banner");
@@ -2278,6 +3832,7 @@ def make_handler(
     rejected_path: Path,
     log_path: Path,
     stats_path: Path,
+    outputs_dir: Path | None = None,
 ) -> type[http.server.BaseHTTPRequestHandler]:
     """Build a request handler bound to the given read-only data paths."""
 
@@ -2303,6 +3858,7 @@ def make_handler(
                     rejected_path=rejected_path,
                     log_path=log_path,
                     stats_path=stats_path,
+                    outputs_dir=outputs_dir,
                 )
                 body = json.dumps(snapshot, ensure_ascii=False).encode("utf-8")
                 self._send_bytes(200, "application/json; charset=utf-8", body)
@@ -2330,6 +3886,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--rejected", type=Path, default=DEFAULT_REJECTED_PATH, help="Path to rejected.jsonl.")
     parser.add_argument("--log", type=Path, default=DEFAULT_LOG_PATH, help="Path to distill.log.")
     parser.add_argument("--stats", type=Path, default=DEFAULT_STATS_PATH, help="Path to distill_stats.json.")
+    parser.add_argument(
+        "--outputs-dir",
+        type=Path,
+        default=DEFAULT_OUTPUTS_DIR,
+        help="Path to Finetune/outputs directory for Phase 2 logs and GGUF artifacts.",
+    )
     return parser
 
 
@@ -2341,6 +3903,7 @@ def main(argv: list[str] | None = None) -> int:
         rejected_path=args.rejected,
         log_path=args.log,
         stats_path=args.stats,
+        outputs_dir=args.outputs_dir,
     )
     server = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), handler)
     url = f"http://127.0.0.1:{args.port}/"

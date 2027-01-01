@@ -516,3 +516,251 @@ def test_no_invisible_direction_marks_in_dashboard_files() -> None:
     }
     for path in (DASHBOARD_PATH, Path(__file__)):
         assert not (invisible & set(path.read_text(encoding="utf-8"))), f"Invisible bidi char in {path}"
+
+
+def test_parse_gpu_csv_and_collect_gpu_status_safe(monkeypatch: pytest.MonkeyPatch) -> None:
+    parsed = dashboard.parse_gpu_csv("NVIDIA GeForce RTX 4090, 87, 17408, 24564, 71.5, 342.8\n")
+    assert parsed is not None
+    assert parsed["name"] == "NVIDIA GeForce RTX 4090"
+    assert parsed["util_pct"] == 87.0
+    assert parsed["vram_used_gb"] == 17.0
+    assert parsed["vram_total_gb"] == 23.99
+    assert parsed["temp_c"] == 71.5
+    assert parsed["power_w"] == 342.8
+
+    na_parsed = dashboard.parse_gpu_csv("RTX 4090, [N/A], 2048, 24564, 45, [N/A]\n")
+    assert na_parsed is not None
+    assert na_parsed["util_pct"] is None
+    assert na_parsed["power_w"] is None
+    assert na_parsed["vram_used_gb"] == 2.0
+
+    assert dashboard.parse_gpu_csv("malformed line") is None
+
+    def boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError("nvidia-smi missing")
+
+    monkeypatch.setattr(dashboard, "proc_run", boom)
+    assert dashboard.collect_gpu_status() is None
+
+
+def test_parse_train_log_metrics_curve_masking_and_errors() -> None:
+    sample_log = (
+        "=== MANDATORY LABEL MASKING SANITY CHECK (sample 0) ===\n"
+        "Total tokens    : 612 (masked=410, unmasked=202)\n"
+        "Masked prompt   : <|turn>user\\nTranslate subtitles\n"
+        'Unmasked target : {"lines": [{"id": 1, "text": "مرحبا"}]}\n'
+        "=======================================================\n"
+        "  5%|#         | 10/224 [02:45<58:50, 16.5s/it]\r"
+        "  9%|##        | 20/224 [05:30<56:00, 16.5s/it]\r"
+        "{'loss': 13.42, 'grad_norm': 2.1, 'learning_rate': 0.00015, 'epoch': 0.09}\n"
+        " 20%|####      | 45/224 [12:30<49:10, 16.5s/it]\r"
+        "{'loss': 2.13, 'learning_rate': 0.00012, 'epoch': 0.42}\n"
+        "{'eval_loss': 1.98, 'eval_runtime': 14.2, 'epoch': 0.42}\n"
+        " 50%|##########| 112/224 [30:10<30:05, 16.1s/it]\r"
+        "{'loss': 1.24, 'learning_rate': 8.0e-05, 'epoch': 1.00}\n"
+        "{'eval_loss': 1.31, 'eval_runtime': 13.8, 'epoch': 1.00}\n"
+    )
+    parsed = dashboard.parse_train_log(sample_log)
+    assert parsed["step"] == 112
+    assert parsed["total_steps"] == 224
+    assert parsed["progress_pct"] == 50.0
+    assert parsed["epoch"] == 1.0
+    assert parsed["latest_loss"] == 1.24
+    assert parsed["latest_eval_loss"] == 1.31
+    assert parsed["learning_rate"] == pytest.approx(8e-5)
+    assert parsed["eta_text"] == "30:05"
+    assert parsed["masking_verified"] is True
+    assert parsed["has_nan"] is False
+    assert parsed["has_oom"] is False
+    assert parsed["loss_history"] == [
+        {"step": 20, "loss": 13.42},
+        {"step": 45, "loss": 2.13},
+        {"step": 112, "loss": 1.24},
+    ]
+    assert parsed["eval_history"] == [
+        {"step": 45, "loss": 1.98},
+        {"step": 112, "loss": 1.31},
+    ]
+
+    # Verify NaN, OOM, and failed masking detection.
+    bad_log = (
+        "=== MANDATORY LABEL MASKING SANITY CHECK (sample 0) ===\n"
+        "RuntimeError: train_dataset[0]: ZERO tokens masked (-100)! Prompt masking is broken.\n"
+        "{'loss': nan, 'learning_rate': 0.0002, 'epoch': 0.1}\n"
+        "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB\n"
+    )
+    bad = dashboard.parse_train_log(bad_log)
+    assert bad["masking_verified"] is False
+    assert bad["has_nan"] is True
+    assert bad["has_oom"] is True
+
+    # Verify loss curve downsampling cap (~200 points).
+    many_lines = "\n".join(
+        f"{{'step': {i}, 'loss': {max(0.5, 5.0 - i * 0.01):.3f}, 'epoch': {i / 350:.3f}}}" for i in range(1, 351)
+    )
+    capped = dashboard.parse_train_log(many_lines)
+    assert len(capped["loss_history"]) == 200
+    assert capped["loss_history"][0]["step"] == 1
+    assert capped["loss_history"][-1]["step"] == 350
+
+
+def test_collect_status_phase2_auto_detection_artifacts_and_health(tmp_path: Path) -> None:
+    now_ts = 1_700_005_000.0
+    out_dir = tmp_path / "outputs"
+    out_dir.mkdir()
+    sources = tmp_path / "pilot_sources.jsonl"
+    train = tmp_path / "train_sft.jsonl"
+    rejected = tmp_path / "rejected.jsonl"
+    log = out_dir / "distill.log"
+    stats = out_dir / "distill_stats.json"
+
+    fake_gpu = {
+        "name": "NVIDIA GeForce RTX 4090",
+        "util_pct": 96.0,
+        "vram_used_gb": 17.5,
+        "vram_total_gb": 24.0,
+        "vram_pct": 72.9,
+        "temp_c": 69.0,
+        "power_w": 360.0,
+    }
+
+    # Initially idle (no Phase 2 files exist).
+    s_idle = dashboard.collect_status(
+        sources_path=sources,
+        train_path=train,
+        rejected_path=rejected,
+        log_path=log,
+        stats_path=stats,
+        outputs_dir=out_dir,
+        check_process=lambda: False,
+        check_gpu=lambda: fake_gpu,
+        now=now_ts,
+    )
+    assert s_idle["phase2"]["active"] is False
+    assert s_idle["phase2"]["health"]["status"] == "idle"
+    assert len(s_idle["phase2"]["stages"]) == 5
+
+    # Active SFT stage with tqdm \r redraws + masking verified + dict losses.
+    (out_dir / "setup_wsl.log").write_text("Setup complete\n", encoding="utf-8")
+    _set_mtime(out_dir / "setup_wsl.log", now_ts - 900)
+    (out_dir / "heretic.log").write_text("KL divergence: 0.04\n", encoding="utf-8")
+    _set_mtime(out_dir / "heretic.log", now_ts - 600)
+    sft_log = out_dir / "train_sft.log"
+    sft_log.write_text(
+        "=== MANDATORY LABEL MASKING SANITY CHECK (sample 0) ===\n"
+        "Masked prompt   : <|turn>user\\nHello\n"
+        'Unmasked target : {"lines": [{"id": 1, "text": "أهلا"}]}\n'
+        " 10%|#         | 22/224 [05:00<45:00, 13.6s/it]\r"
+        " 20%|##        | 45/224 [10:00<40:00, 13.4s/it]\r"
+        " 30%|###       | 67/224 [15:00<35:00, 13.4s/it]\n"
+        "{'loss': 1.85, 'learning_rate': 0.0001, 'epoch': 0.60}\n",
+        encoding="utf-8",
+    )
+    _set_mtime(sft_log, now_ts - 10)
+
+    s_sft = dashboard.collect_status(
+        sources_path=sources,
+        train_path=train,
+        rejected_path=rejected,
+        log_path=log,
+        stats_path=stats,
+        outputs_dir=out_dir,
+        check_process=lambda: False,
+        check_gpu=lambda: fake_gpu,
+        now=now_ts,
+    )
+    p2 = s_sft["phase2"]
+    assert p2["active"] is True
+    assert p2["active_stage"] == "sft"
+    assert p2["health"]["status"] == "running"
+    stage_states = {st["id"]: st["state"] for st in p2["stages"]}
+    assert stage_states == {
+        "setup": "done",
+        "heretic": "done",
+        "sft": "active",
+        "export": "waiting",
+        "eval": "waiting",
+    }
+    # Collapsed \r progress line keeps only the crisp final segment (67/224).
+    assert any("67/224" in line for line in p2["log"]["lines"])
+    assert not any("22/224" in line for line in p2["log"]["lines"])
+    assert p2["training"]["masking_verified"] is True
+    assert p2["training"]["latest_loss"] == 1.85
+    assert p2["gpu"]["util_pct"] == 96.0
+
+    # Stalled detection (> 15 min without any Phase 2 log update AND GPU 0%).
+    _set_mtime(out_dir / "setup_wsl.log", now_ts - 1500)
+    _set_mtime(out_dir / "heretic.log", now_ts - 1200)
+    _set_mtime(sft_log, now_ts - 1000)
+    idle_gpu = {**fake_gpu, "util_pct": 0.0}
+    s_stalled = dashboard.collect_status(
+        sources_path=sources,
+        train_path=train,
+        rejected_path=rejected,
+        log_path=log,
+        stats_path=stats,
+        outputs_dir=out_dir,
+        check_process=lambda: False,
+        check_gpu=lambda: idle_gpu,
+        now=now_ts,
+    )
+    assert s_stalled["phase2"]["health"]["status"] == "stalled"
+
+    # GGUF artifacts + eval report + phase2_status.json done.
+    q4 = out_dir / "Subloc-Gemma4-E4B-pilot-Q4_K_M.gguf"
+    q6 = out_dir / "Subloc-Gemma4-E4B-pilot-Q6_K.gguf"
+    q4.write_bytes(b"0" * 1024)
+    q6.write_bytes(b"0" * 2048)
+    _set_mtime(q4, now_ts - 30)
+    _set_mtime(q6, now_ts - 20)
+    report_lines = [f"Eval line {i}" for i in range(1, 55)]
+    (out_dir / "pilot_eval_report.md").write_text("\n".join(report_lines), encoding="utf-8")
+    (out_dir / "phase2_status.json").write_text(
+        json.dumps({"stage": "done", "stage_index": 5, "detail": "All done", "updated_at": now_ts - 5}),
+        encoding="utf-8",
+    )
+
+    s_done = dashboard.collect_status(
+        sources_path=sources,
+        train_path=train,
+        rejected_path=rejected,
+        log_path=log,
+        stats_path=stats,
+        outputs_dir=out_dir,
+        check_process=lambda: False,
+        check_gpu=lambda: fake_gpu,
+        now=now_ts,
+    )
+    p2_done = s_done["phase2"]
+    assert p2_done["health"]["status"] == "completed"
+    assert all(st["state"] == "done" for st in p2_done["stages"])
+    assert [g["quant"] for g in p2_done["gguf_files"]] == ["Q4_K_M", "Q6_K"]
+    assert p2_done["eval_report"]["exists"] is True
+    assert len(p2_done["eval_report"]["lines"]) == 40
+    assert p2_done["eval_report"]["lines"][0] == "Eval line 1"
+
+
+def test_render_html_includes_phase2_tabs_svg_chart_and_guide() -> None:
+    html = dashboard.render_html()
+    for text in (
+        "المرحلة 1 · التقطير",
+        "المرحلة 2 · التدريب وGGUF",
+        "كيف أعرف أن التدريب يشتغل صح؟",
+        "وش معنى المراحل الخمس؟",
+        "متى أتدخل؟",
+        "KL Divergence",
+        "CUDA OOM",
+        "NaN loss",
+        "85°C",
+        "15 دقيقة",
+        "document.createElementNS",
+        "http://www.w3.org/2000/svg",
+        "p2-loss-chart",
+        "p2-stepper",
+        "p2-gguf-list",
+        "p2-log-box",
+    ):
+        assert text in html, f"Missing expected Phase 2 UI element/text: {text}"
+    for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+        assert sink not in html, f"Unsafe DOM sink found: {sink}"
+    assert html.count('class="info-badge"') >= 14
