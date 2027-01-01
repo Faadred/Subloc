@@ -235,7 +235,7 @@ AR: dict[str, str] = {
     "Extra translation instructions": "تعليمات ترجمة إضافية",
     "Optional — e.g. Use casual tone, keep Japanese honorifics, or describe the genre.":
         "اختياري — مثل: استخدم أسلوبًا عاميًا، احتفظ بالألقاب اليابانية، أو صف نوع العمل.",
-    "Advanced: temperature & system prompt": "متقدم: درجة الإبداع وتعليمات النظام",
+    "Advanced: temperature && system prompt": "متقدم: درجة الإبداع وتعليمات النظام",
     "Temperature": "درجة الإبداع (Temperature)",
     "Lower is more literal (default 0.30).": "القيمة الأقل تعطي ترجمة أكثر حرفية (الافتراضي 0.30).",
     "System prompt": "تعليمات النظام",
@@ -585,7 +585,7 @@ AR: dict[str, str] = {
     "Subloc installs and runs Gemma4-E4B itself. No other app needed.": "يثبّت Subloc نموذج Gemma4-E4B ويشغّله بنفسه. لا حاجة لأي برنامج آخر.",
     "Works offline after setup.": "يعمل دون إنترنت بعد الإعداد.",
     "My own server": "خادمي الخاص",
-    "LM Studio, Ollama, llama.cpp or any OpenAI-compatible address.": "LM Studio أو Ollama أو llama.cpp أو أي عنوان متوافق مع OpenAI.",
+    "LM Studio, Ollama, llama.cpp or any OpenAI-compatible address.": "خادم LM Studio أو Ollama أو llama.cpp أو أي عنوان متوافق مع OpenAI.",
     "For people who already run local models.": "لمن يشغّلون نماذج محلية مسبقًا.",
     "Use a model file I already have (.gguf)…": "استخدم ملف نموذج لديّ (gguf)…",
     "Choose a model file": "اختر ملف نموذج",

@@ -69,7 +69,7 @@ def test_context_limit_and_parallel_update_total_hint(qapp):
 
 def test_custom_builtin_ctx_preserved(qapp):
     cfg = Config(provider="builtin", parallel=2)
-    cfg.builtin_ctx = 12288  # type: ignore[attr-defined]
+    cfg.builtin_ctx = 12288
     dlg = TranslatorDialog(None, cfg, target_lang="ar")
     assert dlg.ctx_combo.currentData() == 12288
     assert "12,288" in dlg.ctx_total_hint.text()
@@ -98,9 +98,9 @@ def test_dialogue_context_presets_and_custom_spinboxes(qapp):
     dlg.before_spin.setValue(12)
     dlg.after_spin.setValue(4)
     dlg._save()
-    assert dlg.result_cfg.batch_size == 30  # type: ignore[attr-defined]
-    assert dlg.result_cfg.context_before == 12  # type: ignore[attr-defined]
-    assert dlg.result_cfg.context_after == 4  # type: ignore[attr-defined]
+    assert dlg.result_cfg.batch_size == 30
+    assert dlg.result_cfg.context_before == 12
+    assert dlg.result_cfg.context_after == 4
 
 
 def test_system_prompt_default_override_and_reset(qapp):
@@ -118,7 +118,7 @@ def test_system_prompt_default_override_and_reset(qapp):
 
     # Unchanged default saves ""
     dlg._save()
-    assert dlg.result_cfg.system_prompt_override == ""  # type: ignore[attr-defined]
+    assert dlg.result_cfg.system_prompt_override == ""
 
     # Edited prompt marks Custom override and saves trimmed text
     dlg2 = TranslatorDialog(None, cfg, target_lang="ar")
@@ -126,7 +126,7 @@ def test_system_prompt_default_override_and_reset(qapp):
     assert dlg2.prompt_status.text() == "Custom override"
     assert dlg2.prompt_reset_btn.isEnabled()
     dlg2._save()
-    assert dlg2.result_cfg.system_prompt_override == "Custom system prompt for anime."  # type: ignore[attr-defined]
+    assert dlg2.result_cfg.system_prompt_override == "Custom system prompt for anime."
 
     # Reset to default restores exact default and clears override on save
     dlg3 = TranslatorDialog(None, cfg, target_lang="ar")
@@ -136,7 +136,7 @@ def test_system_prompt_default_override_and_reset(qapp):
     assert dlg3.prompt_status.text() == "Using default"
     assert not dlg3.prompt_reset_btn.isEnabled()
     dlg3._save()
-    assert dlg3.result_cfg.system_prompt_override == ""  # type: ignore[attr-defined]
+    assert dlg3.result_cfg.system_prompt_override == ""
 
 
 def test_cancel_leaves_cfg_untouched_and_save_updates_copy(qapp):
@@ -170,10 +170,10 @@ def test_cancel_leaves_cfg_untouched_and_save_updates_copy(qapp):
     out = dlg2.result_cfg
     assert out.provider == "server"
     assert out.server_url == "http://127.0.0.1:9999"
-    assert out.server_api_key == "sk-secret"  # type: ignore[attr-defined]
+    assert out.server_api_key == "sk-secret"
     assert out.parallel == 4
-    assert out.temperature == 0.45  # type: ignore[attr-defined]
-    assert out.custom_instructions == "Use casual tone."  # type: ignore[attr-defined]
+    assert out.temperature == 0.45
+    assert out.custom_instructions == "Use casual tone."
 
 
 def test_reset_to_defaults_keeps_model_and_url(qapp):
@@ -239,11 +239,11 @@ def test_closed_guard_ignores_late_test_result(qapp):
 
 def test_corrupt_and_none_config_fields_clamped_safely(qapp):
     cfg = Config(provider="builtin", parallel="bad")  # type: ignore[arg-type]
-    cfg.builtin_ctx = 100  # type: ignore[attr-defined]
-    cfg.batch_size = None  # type: ignore[attr-defined]
-    cfg.context_before = "oops"  # type: ignore[attr-defined]
-    cfg.context_after = True  # type: ignore[attr-defined]
-    cfg.temperature = float("nan")  # type: ignore[attr-defined]
+    cfg.builtin_ctx = 100
+    cfg.batch_size = None  # type: ignore[assignment]
+    cfg.context_before = "oops"  # type: ignore[assignment]
+    cfg.context_after = True
+    cfg.temperature = float("nan")
     dlg = TranslatorDialog(None, cfg, target_lang="ar")
     assert dlg.ctx_combo.currentData() == 2048
     assert dlg.builtin_parallel.currentData() == DEFAULT_PARALLEL
@@ -254,11 +254,11 @@ def test_corrupt_and_none_config_fields_clamped_safely(qapp):
     dlg.close()
 
     cfg2 = Config(provider="builtin")
-    cfg2.builtin_ctx = "not-a-number"  # type: ignore[attr-defined]
-    cfg2.temperature = float("inf")  # type: ignore[attr-defined]
-    cfg2.batch_size = 999  # type: ignore[attr-defined]
-    cfg2.context_before = -5  # type: ignore[attr-defined]
-    cfg2.context_after = 99  # type: ignore[attr-defined]
+    cfg2.builtin_ctx = "not-a-number"  # type: ignore[assignment]
+    cfg2.temperature = float("inf")
+    cfg2.batch_size = 999
+    cfg2.context_before = -5
+    cfg2.context_after = 99
     dlg2 = TranslatorDialog(None, cfg2, target_lang="ar")
     assert dlg2.ctx_combo.currentData() == DEFAULT_CTX
     assert dlg2.temp_spin.value() == DEFAULT_TEMP
@@ -276,12 +276,15 @@ def test_connection_test_scrubs_api_key_from_errors(qapp, monkeypatch):
     secret = "sk-super-secret-token-123"
 
     class _FakeClient:
+        def __init__(self, url, timeout=6, api_key=""):
+            pass
+
         def list_models(self):
             raise RuntimeError(f"auth failed for {secret}")
 
-    monkeypatch.setattr(td, "_make_lmstudio", lambda url, key: _FakeClient())
+    monkeypatch.setattr(td, "LMStudio", _FakeClient)
     cfg = Config(provider="server", server_url="http://127.0.0.1:1234")
-    cfg.server_api_key = secret  # type: ignore[attr-defined]
+    cfg.server_api_key = secret
     dlg = TranslatorDialog(None, cfg)
     emitted: list[tuple[int, bool, str]] = []
     dlg._bridge.test_done.connect(lambda req, ok, msg: emitted.append((req, ok, msg)))

@@ -4,8 +4,6 @@ back through Qt signals (queued onto the UI thread)."""
 import bisect
 import contextlib
 import ctypes
-import importlib
-import inspect
 import json
 import math
 import os
@@ -76,6 +74,7 @@ from .queue_ctl import QueueMixin
 from .setup import SetupWizard
 from .shortcuts import SHORTCUTS, ShortcutsDialog
 from .style_dialog import StyleDialog
+from .translator_dialog import TranslatorDialog
 from .widgets import TopBar, app_icon, fmt_time
 from .widgets import toast as show_toast
 
@@ -209,7 +208,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         self.sub_style = self._load_style()  # not .style: that would hide QWidget.style()
         self.engine: BuiltinEngine | None = None
         self._engine_req = 0
-        self._translator_dlg: Any = None
+        self._translator_dlg: TranslatorDialog | None = None
         self.recent = recent.load()
         self._thumb_tried: set[str] = set()
         self._thumb_job: threading.Thread | None = None
@@ -468,34 +467,27 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
     def options(self, *, video_note: str = "") -> Options:
         style = None if self.sub_style == DEFAULT else self.sub_style
         c = self.cfg
-        opts = Options(
+        return Options(
             target=self.home.tgt.currentData(),
             source=self.home.src.currentData(),
             asr_model=self.home.speech.currentData(),
             llm_model=None if self.engine else self.home.model.currentData(),
             llm_url=c.server_url,
+            llm_api_key=str(c.server_api_key or ""),
             engine=self.engine,
             parallel=_clamp_int(c.parallel, 1, 4, 2),
+            batch_size=_clamp_int(c.batch_size, 5, 60, 25),
+            context_before=_clamp_int(c.context_before, 0, 30, 8),
+            context_after=_clamp_int(c.context_after, 0, 15, 3),
+            temperature=_clamp_float(c.temperature, 0.0, 1.0, 0.3),
+            custom_instructions=str(c.custom_instructions or ""),
+            system_prompt_override=str(c.system_prompt_override or ""),
+            video_note=video_note.strip(),
             auto_glossary=bool(self.settingsp.glossary.currentData()),
             style=style,
             voices=bool(self.settingsp.voices.currentData()),
             scene_pass=bool(self.settingsp.scene_pass.currentData()),
         )
-        # pre-merge shim: pass these directly to Options(...) once translator-backend merges
-        extra: dict[str, Any] = {
-            "llm_api_key": str(getattr(c, "server_api_key", "") or ""),
-            "batch_size": _clamp_int(getattr(c, "batch_size", 25), 5, 60, 25),
-            "context_before": _clamp_int(getattr(c, "context_before", 8), 0, 30, 8),
-            "context_after": _clamp_int(getattr(c, "context_after", 3), 0, 15, 3),
-            "temperature": _clamp_float(getattr(c, "temperature", 0.3), 0.0, 1.0, 0.3),
-            "custom_instructions": str(getattr(c, "custom_instructions", "") or ""),
-            "system_prompt_override": str(getattr(c, "system_prompt_override", "") or ""),
-            "video_note": video_note.strip(),
-        }
-        for key, value in extra.items():
-            if key in Options.__dataclass_fields__:
-                setattr(opts, key, value)
-        return opts
 
     # ---------------------------------------------------------------- translator status
 
@@ -506,9 +498,9 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         self.engine = None
         path = self.cfg.builtin_model_path() if self.cfg.provider == "builtin" else None
         if path is not None:
-            use_gpu = getattr(self.cfg, "builtin_device", "auto") != "cpu"
+            use_gpu = self.cfg.builtin_device != "cpu"
             parallel = _clamp_int(self.cfg.parallel, 1, 4, 2)
-            ctx = _clamp_int(getattr(self.cfg, "builtin_ctx", 8192), 2048, 65536, 8192)
+            ctx = _clamp_int(self.cfg.builtin_ctx, 2048, 65536, 8192)
             self.engine = BuiltinEngine(path, use_gpu=use_gpu, parallel=parallel, ctx_per_request=ctx)
         self._show_translator_info()
 
@@ -518,7 +510,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
 
     def _show_translator_info(self) -> None:
         if self.cfg.provider == "builtin":
-            ctx = _clamp_int(getattr(self.cfg, "builtin_ctx", 8192), 2048, 65536, 8192)
+            ctx = _clamp_int(self.cfg.builtin_ctx, 2048, 65536, 8192)
             ctx_label = f"{ctx // 1024}k" if ctx % 1024 == 0 else str(ctx)
             self.settingsp.translator_info.setText(
                 tr("Built-in · {m} · {ctx} ctx", m=self._builtin_label(), ctx=ctx_label)
@@ -540,9 +532,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         if self._retranslating:
             self.toast(tr("Wait for the current video to finish, or stop it first."), "warning")
             return
-        # pre-merge shim: replace with direct `from .translator_dialog import TranslatorDialog` after merge
-        dialog_cls = importlib.import_module(f"{__package__}.translator_dialog").TranslatorDialog
-        dlg = dialog_cls(
+        dlg = TranslatorDialog(
             self,
             self.cfg,
             target_lang=self.home.tgt.currentData() or "ar",
@@ -580,15 +570,11 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
             self.home.model.setItemText(0, tr("Use the model loaded in LM Studio"))
         self.home.model.setEnabled(True)
         url = self.cfg.server_url
-        api_key = str(getattr(self.cfg, "server_api_key", "") or "")
+        api_key = str(self.cfg.server_api_key or "")
 
         def work() -> None:
             try:
-                # pre-merge shim: pass api_key=api_key directly once translator-backend merges
-                kwargs: dict[str, Any] = {"timeout": 4}
-                if "api_key" in inspect.signature(LMStudio.__init__).parameters:
-                    kwargs["api_key"] = api_key
-                models = LMStudio(url, **kwargs).list_models()
+                models = LMStudio(url, timeout=4, api_key=api_key).list_models()
                 self.bus.engine.emit({"ok": True, "models": models, "req": req})
             except Exception as e:
                 self.bus.engine.emit({"ok": False, "error": str(e), "req": req})

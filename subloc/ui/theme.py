@@ -66,8 +66,11 @@ def stylesheet() -> str:
 
     is_rtl = rtl()
     CHEVRON = (FONTS_DIR.parent / "chevron.svg").as_posix()
+    CHEVRON_UP = (FONTS_DIR.parent / "chevron-up.svg").as_posix()
     CHECK = (FONTS_DIR.parent / "check-dark.svg").as_posix()
     CLOSED = (FONTS_DIR.parent / ("chevron-left.svg" if is_rtl else "chevron-right.svg")).as_posix()
+    spin_side = "left" if is_rtl else "right"
+    spin_pad = "padding: 5px 8px 5px 24px;" if is_rtl else "padding: 5px 24px 5px 8px;"
     menu_pos = (
         "subcontrol-position: left center; subcontrol-origin: padding; left: 8px;"
         if is_rtl
@@ -127,7 +130,19 @@ def stylesheet() -> str:
 
     QLineEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox {{ background: {BG}; border: 1px solid {LINE};
         border-radius: 7px; padding: 6px 8px; selection-background-color: #6b5a26; }}
-    QLineEdit:focus, QPlainTextEdit:focus {{ border-color: #8a7330; }}
+    QLineEdit {{ lineedit-password-character: 8226; }}
+    QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {{ border-color: #8a7330; }}
+    QSpinBox, QDoubleSpinBox {{ {spin_pad} }}
+    QSpinBox::up-button, QDoubleSpinBox::up-button {{
+        subcontrol-origin: border; subcontrol-position: top {spin_side};
+        width: 20px; border: none; border-top-{spin_side}-radius: 7px; background: transparent; }}
+    QSpinBox::down-button, QDoubleSpinBox::down-button {{
+        subcontrol-origin: border; subcontrol-position: bottom {spin_side};
+        width: 20px; border: none; border-bottom-{spin_side}-radius: 7px; background: transparent; }}
+    QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+    QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{ background: {SURFACE_3}; }}
+    QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ image: url({CHEVRON_UP}); width: 9px; height: 9px; }}
+    QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: url({CHEVRON}); width: 9px; height: 9px; }}
 
     QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
     QScrollBar::handle:vertical {{ background: {SURFACE_3}; border-radius: 4px; min-height: 30px; }}

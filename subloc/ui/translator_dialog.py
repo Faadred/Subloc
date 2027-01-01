@@ -2,7 +2,6 @@
 
 import contextlib
 import copy
-import inspect
 import math
 import threading
 from collections.abc import Callable
@@ -28,12 +27,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import config as cfg_mod
-from .. import translate as translate_mod
 from ..catalog import TRANSLATORS
-from ..config import Config, models_dir
+from ..config import Config, installed_llm_models
 from ..langs import lang_name
 from ..llm import LMStudio
+from ..translate import default_system_prompt
 from . import icons
 from . import theme as t
 from .i18n import rtl, tr, translate_tree
@@ -96,46 +94,8 @@ class _Bridge(QObject):
     test_done = Signal(int, bool, str)
 
 
-def _installed_models(current: str = "") -> list[tuple[str, str]]:
-    """Pre-merge shim: delegate to config.installed_llm_models once merged."""
-    fn = getattr(cfg_mod, "installed_llm_models", None)
-    if callable(fn):
-        return list(fn(current))
-    items: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    llm_dir = models_dir() / "llm"
-    for mid, m in TRANSLATORS.items():
-        if (llm_dir / m.file).exists():
-            items.append((mid, m.label))
-            seen.add(mid)
-    if llm_dir.is_dir():
-        known_files = {m.file for m in TRANSLATORS.values()}
-        for p in sorted(llm_dir.rglob("*.gguf")):
-            if p.name in known_files and p.parent == llm_dir:
-                continue
-            sp = str(p)
-            if sp not in seen:
-                items.append((sp, p.stem))
-                seen.add(sp)
-    if current and current not in seen:
-        lbl = TRANSLATORS[current].label if current in TRANSLATORS else Path(current).stem or current
-        items.append((current, lbl))
-    return items
-
-
 def _default_system_prompt(target_lang: str) -> str:
-    """Pre-merge shim: use translate.default_system_prompt once merged, else translate._system."""
-    fn = getattr(translate_mod, "default_system_prompt", None)
-    if fn is None:
-        fn = translate_mod._system
-    return str(fn(lang_name(None), lang_name(target_lang), target_lang, None))
-
-
-def _make_lmstudio(url: str, api_key: str) -> LMStudio:
-    """Pre-merge shim: pass api_key once LMStudio.__init__ accepts it."""
-    if "api_key" in inspect.signature(LMStudio.__init__).parameters:
-        return LMStudio(url, timeout=6, api_key=api_key)  # type: ignore[call-arg]
-    return LMStudio(url, timeout=6)
+    return default_system_prompt(lang_name(None), lang_name(target_lang), target_lang, None)
 
 
 def _chevron_icon(expanded: bool) -> QIcon:
@@ -237,7 +197,7 @@ class TranslatorDialog(QDialog):
         body = QWidget()
         body.setObjectName("page")
         outer = QVBoxLayout(body)
-        outer.setContentsMargins(0, 2, 4, 2)
+        outer.setContentsMargins(6, 2, 6, 2)
         outer.setSpacing(14)
 
         # 1. Provider selector cards
@@ -315,7 +275,7 @@ class TranslatorDialog(QDialog):
         model_col.setSpacing(8)
         self.model_combo = _boxed_combo()
         current_model = str(cfg.builtin_model or "")
-        for model_id, display in _installed_models(current_model):
+        for model_id, display in installed_llm_models(current_model):
             self.model_combo.addItem(display, model_id)
         if current_model and self.model_combo.findData(current_model) < 0:
             lbl = TRANSLATORS[current_model].label if current_model in TRANSLATORS else Path(current_model).stem
@@ -350,7 +310,7 @@ class TranslatorDialog(QDialog):
         preset_values = {v for v, _ in CTX_PRESETS}
         for value, text in CTX_PRESETS:
             self.ctx_combo.addItem(text, value)
-        cur_ctx = _clamp_int(getattr(cfg, "builtin_ctx", DEFAULT_CTX), 2048, 65536, DEFAULT_CTX)
+        cur_ctx = _clamp_int(cfg.builtin_ctx, 2048, 65536, DEFAULT_CTX)
         if cur_ctx not in preset_values:
             self.ctx_combo.addItem(tr("{n} tokens (custom)", n=f"{cur_ctx:,}"), cur_ctx)
         _select_data(self.ctx_combo, cur_ctx)
@@ -374,7 +334,7 @@ class TranslatorDialog(QDialog):
         self.device_combo = _boxed_combo()
         self.device_combo.addItem("Automatic (GPU if available)", "auto")
         self.device_combo.addItem("Processor only (CPU)", "cpu")
-        cur_dev = str(getattr(cfg, "builtin_device", "auto") or "auto")
+        cur_dev = str(cfg.builtin_device or "auto")
         _select_data(self.device_combo, "cpu" if cur_dev == "cpu" else "auto")
         _add_form_row(form, "Hardware", self.device_combo)
 
@@ -431,7 +391,7 @@ class TranslatorDialog(QDialog):
         key_row = QHBoxLayout()
         key_row.setContentsMargins(0, 0, 0, 0)
         key_row.setSpacing(8)
-        self.api_key_edit = QLineEdit(str(getattr(cfg, "server_api_key", "") or ""))
+        self.api_key_edit = QLineEdit(str(cfg.server_api_key or ""))
         self.api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.api_key_edit.setPlaceholderText("Leave empty for local LM Studio / Ollama")
         self.api_key_toggle = QPushButton("Show")
@@ -489,9 +449,9 @@ class TranslatorDialog(QDialog):
         self.after_spin = QSpinBox()
         self.after_spin.setRange(0, 15)
 
-        cur_batch = _clamp_int(getattr(cfg, "batch_size", DEFAULT_BATCH), 5, 60, DEFAULT_BATCH)
-        cur_before = _clamp_int(getattr(cfg, "context_before", DEFAULT_BEFORE), 0, 30, DEFAULT_BEFORE)
-        cur_after = _clamp_int(getattr(cfg, "context_after", DEFAULT_AFTER), 0, 15, DEFAULT_AFTER)
+        cur_batch = _clamp_int(cfg.batch_size, 5, 60, DEFAULT_BATCH)
+        cur_before = _clamp_int(cfg.context_before, 0, 30, DEFAULT_BEFORE)
+        cur_after = _clamp_int(cfg.context_after, 0, 15, DEFAULT_AFTER)
         self.batch_spin.setValue(cur_batch)
         self.before_spin.setValue(cur_before)
         self.after_spin.setValue(cur_after)
@@ -526,7 +486,7 @@ class TranslatorDialog(QDialog):
         self.instructions_edit.setPlaceholderText(
             tr("Optional — e.g. Use casual tone, keep Japanese honorifics, or describe the genre.")
         )
-        self.instructions_edit.setPlainText(str(getattr(cfg, "custom_instructions", "") or ""))
+        self.instructions_edit.setPlainText(str(cfg.custom_instructions or ""))
         _add_form_row(form, "Extra translation instructions", self.instructions_edit)
 
         form.setColumnStretch(0, 2)
@@ -534,7 +494,7 @@ class TranslatorDialog(QDialog):
         outer.addLayout(form)
 
         # Collapsible Advanced section
-        self.adv_btn = QPushButton("Advanced: temperature & system prompt")
+        self.adv_btn = QPushButton("Advanced: temperature && system prompt")
         self.adv_btn.setObjectName("ghost")
         self.adv_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.adv_btn.setStyleSheet(
@@ -561,7 +521,7 @@ class TranslatorDialog(QDialog):
         self.temp_spin.setRange(0.0, 1.0)
         self.temp_spin.setSingleStep(0.05)
         self.temp_spin.setDecimals(2)
-        cur_temp = _clamp_float(getattr(cfg, "temperature", DEFAULT_TEMP), 0.0, 1.0, DEFAULT_TEMP)
+        cur_temp = _clamp_float(cfg.temperature, 0.0, 1.0, DEFAULT_TEMP)
         self.temp_spin.setValue(cur_temp)
         temp_hint = label("Lower is more literal (default 0.30).", "faint")
         temp_hint.setWordWrap(True)
@@ -588,7 +548,7 @@ class TranslatorDialog(QDialog):
 
         self.prompt_edit = QPlainTextEdit()
         self.prompt_edit.setFixedHeight(115)
-        cur_override = str(getattr(cfg, "system_prompt_override", "") or "").strip()
+        cur_override = str(cfg.system_prompt_override or "").strip()
         self.prompt_edit.setPlainText(cur_override or self._default_prompt)
         self.prompt_edit.textChanged.connect(self._update_prompt_status)
         adv_lay.addWidget(self.prompt_edit)
@@ -678,7 +638,7 @@ class TranslatorDialog(QDialog):
 
         def work() -> None:
             try:
-                models = _make_lmstudio(url, api_key).list_models()
+                models = LMStudio(url, timeout=6, api_key=api_key).list_models()
                 loaded = [m.id for m in models if m.loaded]
                 if loaded:
                     ok, msg = True, tr("Connected. Loaded model: {m}", m=loaded[0])
@@ -751,19 +711,15 @@ class TranslatorDialog(QDialog):
         prompt_text = self.prompt_edit.toPlainText().strip()
         override = "" if (not prompt_text or prompt_text == self._default_prompt.strip()) else prompt_text
 
-        fields: dict[str, object] = {
-            "builtin_ctx": int(self.ctx_combo.currentData() or DEFAULT_CTX),
-            "builtin_device": "cpu" if self.device_combo.currentData() == "cpu" else "auto",
-            "server_api_key": self.api_key_edit.text().strip(),
-            "batch_size": int(self.batch_spin.value()),
-            "context_before": int(self.before_spin.value()),
-            "context_after": int(self.after_spin.value()),
-            "temperature": round(float(self.temp_spin.value()), 2),
-            "custom_instructions": self.instructions_edit.toPlainText().strip(),
-            "system_prompt_override": override,
-        }
-        for name, value in fields.items():
-            setattr(out, name, value)
+        out.builtin_ctx = int(self.ctx_combo.currentData() or DEFAULT_CTX)
+        out.builtin_device = "cpu" if self.device_combo.currentData() == "cpu" else "auto"
+        out.server_api_key = self.api_key_edit.text().strip()
+        out.batch_size = int(self.batch_spin.value())
+        out.context_before = int(self.before_spin.value())
+        out.context_after = int(self.after_spin.value())
+        out.temperature = round(float(self.temp_spin.value()), 2)
+        out.custom_instructions = self.instructions_edit.toPlainText().strip()
+        out.system_prompt_override = override
 
         self.result_cfg = out
         self._closed = True
