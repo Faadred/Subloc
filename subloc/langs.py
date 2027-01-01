@@ -51,7 +51,10 @@ TARGET_BRIEF = {
     "ar": (
         "Write Modern Standard Arabic (فصحى), natural and easy to read, as used in professional "
         "Arabic subtitles. Translate titles and roles instead of transliterating them "
-        "(e.g. PD → المخرج, CEO → المدير التنفيذي); transliterate personal names. "
+        "(e.g. PD → المخرج, CEO → المدير التنفيذي). Write every foreign proper noun — personal names, "
+        "cities, places, shows, channels, and brands — in standard Arabic letters (e.g. Milan → ميلان, "
+        "Tokyo → طوكيو, Zitalian → زيتاليان); never leave Latin words in Arabic subtitles except "
+        "alphanumeric product/model codes (e.g. iPhone 15, S13, 86). "
         "Use only standard Arabic letters — never Persian/Urdu letters such as پ چ ژ گ ڤ: "
         "write zh/j/ж as ج, p as ب, v as ف, ch as تش, hard g as غ (e.g. Серёжа → سيريوجا, Pavel → بافل). "
         "The listener's gender decides the form, not the speaker's: to a man أنت، لك، كنت، تريد، انظر; to a "

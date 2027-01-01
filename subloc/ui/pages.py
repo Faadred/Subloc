@@ -78,8 +78,22 @@ def page() -> QWidget:
     return w
 
 
+class FitCombo(QComboBox):
+    """QComboBox whose popup widens to fit its longest item without eliding."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.view().setTextElideMode(Qt.TextElideMode.ElideNone)
+
+    def showPopup(self) -> None:
+        fm = self.view().fontMetrics()
+        widest = max((fm.horizontalAdvance(self.itemText(i)) for i in range(self.count())), default=0) + 44
+        self.view().setMinimumWidth(max(self.width(), widest))
+        super().showPopup()
+
+
 def combo(items: Sequence[tuple[Any, str]]) -> QComboBox:
-    c = QComboBox()
+    c = FitCombo()
     c.setCursor(Qt.CursorShape.PointingHandCursor)
     for data, text in items:
         c.addItem(text, data)
@@ -138,7 +152,7 @@ class HomePage(QWidget):
         spoken = RouteField("Spoken language", self.src)
         self.route = RouteBar(
             [spoken, Arrow(), RouteField("Subtitles in", self.tgt), RouteField("Speech", self.speech),
-             RouteField("Translator", self.model)], [3, 0, 3, 2, 5])  # fmt: skip
+             RouteField("Translator", self.model)], [3, 0, 3, 3, 5])  # fmt: skip
         col.addWidget(self.route)
 
         col.addSpacing(14)

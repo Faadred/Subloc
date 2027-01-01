@@ -10,6 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
@@ -157,7 +158,14 @@ class TranslatorDialog(QDialog):
     ):
         super().__init__(parent)
         self.setWindowTitle("Translator settings")
-        self.resize(820, 680)
+        screen = (parent.screen() if parent is not None else None) or QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            w = min(1040, max(720, int(avail.width() * 0.88)))
+            h = min(860, max(560, int(avail.height() * 0.88)))
+        else:
+            w, h = 1040, 860
+        self.resize(w, h)
         self.setMinimumSize(720, 560)
         self.setStyleSheet(f"QDialog {{ background: {t.BG}; }}")
 

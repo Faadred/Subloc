@@ -336,3 +336,60 @@ def test_ltr_and_rtl_layout_smoke(qapp, lang, direction):
     finally:
         i18n.set_language(prev_lang)
         qapp.setLayoutDirection(prev_dir)
+
+
+def test_default_open_size_scales_with_screen(qapp, monkeypatch):
+    from types import SimpleNamespace
+
+    from PySide6.QtCore import QRect
+
+    class _FakeScreen:
+        def __init__(self, w: int, h: int):
+            self._rect = QRect(0, 0, w, h)
+
+        def availableGeometry(self):
+            return self._rect
+
+    cfg = Config(provider="builtin")
+
+    # 1920x1080 desktop monitor -> capped at generous 1040x860
+    monkeypatch.setattr(QApplication, "primaryScreen", staticmethod(lambda: _FakeScreen(1920, 1080)))
+    dlg_hd = TranslatorDialog(None, cfg, target_lang="ar")
+    assert dlg_hd.width() == 1040
+    assert dlg_hd.height() == 860
+    assert dlg_hd.width() >= 900 and dlg_hd.height() >= 760
+    dlg_hd.close()
+
+    # Medium screen (1000x800) -> 88% of available geometry
+    monkeypatch.setattr(QApplication, "primaryScreen", staticmethod(lambda: _FakeScreen(1000, 800)))
+    dlg_mid = TranslatorDialog(None, cfg, target_lang="ar")
+    assert dlg_mid.width() == 880
+    assert dlg_mid.height() == 704
+    dlg_mid.close()
+
+    # Small screen (640x480) -> clamped to minimum size 720x560
+    monkeypatch.setattr(QApplication, "primaryScreen", staticmethod(lambda: _FakeScreen(640, 480)))
+    dlg_sm = TranslatorDialog(None, cfg, target_lang="ar")
+    assert dlg_sm.width() == 720
+    assert dlg_sm.height() == 560
+    assert dlg_sm.minimumWidth() == 720 and dlg_sm.minimumHeight() == 560
+    dlg_sm.close()
+
+    # Fallback when no screen is reported
+    monkeypatch.setattr(QApplication, "primaryScreen", staticmethod(lambda: None))
+    dlg_none = TranslatorDialog(None, cfg, target_lang="ar")
+    assert dlg_none.width() == 1040
+    assert dlg_none.height() == 860
+    dlg_none.close()
+
+    # Parent's screen is preferred over primaryScreen
+    monkeypatch.setattr(QApplication, "primaryScreen", staticmethod(lambda: _FakeScreen(640, 480)))
+    fake_parent = SimpleNamespace(screen=lambda: _FakeScreen(1920, 1080))
+    from PySide6.QtWidgets import QWidget
+
+    parent = QWidget()
+    monkeypatch.setattr(parent, "screen", fake_parent.screen)
+    dlg_p = TranslatorDialog(parent, cfg, target_lang="ar")
+    assert dlg_p.width() == 1040 and dlg_p.height() == 860
+    dlg_p.close()
+    parent.close()

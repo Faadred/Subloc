@@ -253,6 +253,26 @@ def test_default_system_prompt_and_alias():
     assert translate.GIVEN_RULE in p_g
 
 
+def test_arabic_prompt_transliterates_all_foreign_proper_nouns():
+    from subloc.langs import TARGET_BRIEF
+
+    brief = TARGET_BRIEF["ar"]
+    prompt = translate.default_system_prompt("English", "Arabic", "ar")
+    for source in (brief, prompt):
+        assert "personal names" in source
+        for noun in ("cities", "places", "shows", "channels", "brands"):
+            assert noun in source
+        assert "standard Arabic letters" in source
+        assert "product/model codes" in source
+        assert "iPhone 15" in source and "S13" in source and "86" in source
+        assert "Milan → ميلان" in source
+        assert "Tokyo → طوكيو" in source
+        assert "Zitalian → زيتاليان" in source
+        assert "فصحى" in source
+        assert "پ چ ژ گ ڤ" in source
+        assert "visible ي" in source
+
+
 def test_translate_respects_batch_context_temperature_and_prompts():
     cues = [Cue(id=i, start=float(i * 3), end=float(i * 3 + 2), text=f"Line {i}.") for i in range(1, 13)]
     calls = []

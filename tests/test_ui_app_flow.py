@@ -328,3 +328,36 @@ def test_i18n_no_missing_tr_keys():
             ):
                 missing.append(f"{path.name}:{node.lineno} {node.args[0].value!r}")
     assert not missing, "Missing Arabic translations in i18n.py:\n" + "\n".join(missing)
+
+
+def test_fit_combo_expands_popup_without_eliding_in_rtl(qapp):
+    from subloc.ui import i18n
+    from subloc.ui.pages import FitCombo, HomePage, combo
+
+    prev_lang = i18n.LANG
+    prev_dir = qapp.layoutDirection()
+    try:
+        i18n.set_language("ar")
+        qapp.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+
+        c = combo([("tinyasr", "سريع (TinyASR)"), ("large-v3", "الأفضل (Whisper)")])
+        assert isinstance(c, FitCombo)
+        assert c.view().textElideMode() == Qt.TextElideMode.ElideNone
+        c.setFixedWidth(90)
+        c.show()
+        qapp.processEvents()
+        c.showPopup()
+        qapp.processEvents()
+        fm = c.view().fontMetrics()
+        widest = max(fm.horizontalAdvance(c.itemText(i)) for i in range(c.count()))
+        assert c.view().minimumWidth() >= widest + 44
+        assert c.view().minimumWidth() > c.width()
+        c.hidePopup()
+        c.close()
+
+        home = HomePage()
+        assert isinstance(home.speech, FitCombo)
+        home.close()
+    finally:
+        i18n.set_language(prev_lang)
+        qapp.setLayoutDirection(prev_dir)
