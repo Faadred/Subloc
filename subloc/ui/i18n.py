@@ -189,6 +189,7 @@ AR: dict[str, str] = {
     "That model isn't on Hugging Face (or is private).": "هذا النموذج غير موجود في Hugging Face (أو أنه خاص).",
     "Choose the language, translator and models again, or find more models on Hugging Face for the built-in translator.": "اختر اللغة والمترجم والنماذج من جديد، أو ابحث عن نماذج أخرى في Hugging Face للمترجم المدمج.",
     "Translator engine": "محرّك الترجمة",
+    "Translator engine (llama.cpp)": "محرّك الترجمة (llama.cpp)",
     "Check for a newer version": "البحث عن إصدار أحدث",
     "llama.cpp runs the built-in translator. Newer versions load newer kinds of models. Asks GitHub only when you press the button.":
         "يشغّل llama.cpp المترجم المدمج. الإصدارات الأحدث تشغّل أنواعًا أحدث من النماذج. لا يسأل GitHub إلا عند الضغط على الزر.",

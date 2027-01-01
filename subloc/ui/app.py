@@ -7,6 +7,7 @@ import ctypes
 import importlib
 import inspect
 import json
+import math
 import os
 import shutil
 import sys
@@ -81,6 +82,28 @@ from .widgets import toast as show_toast
 PROGRAM_FILES = [Path(os.environ.get("PROGRAMFILES", "C:/Program Files")),
                  Path(os.environ.get("PROGRAMFILES(X86)", "C:/Program Files (x86)"))]  # fmt: skip
 VLC_PATHS = [pf / "VideoLAN" / "VLC" / "vlc.exe" for pf in PROGRAM_FILES]
+
+
+def _clamp_int(val: Any, lo: int, hi: int, default: int) -> int:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        n = int(val)
+    except (ValueError, TypeError):
+        return default
+    return max(lo, min(hi, n))
+
+
+def _clamp_float(val: Any, lo: float, hi: float, default: float) -> float:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        f = float(val)
+    except (ValueError, TypeError):
+        return default
+    if not math.isfinite(f):
+        return default
+    return max(lo, min(hi, f))
 
 
 def _short_model_name(name: str) -> str:
@@ -185,6 +208,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         self.queue_cancel = threading.Event()
         self.sub_style = self._load_style()  # not .style: that would hide QWidget.style()
         self.engine: BuiltinEngine | None = None
+        self._engine_req = 0
         self._translator_dlg: Any = None
         self.recent = recent.load()
         self._thumb_tried: set[str] = set()
@@ -441,7 +465,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         name = next((n for n, st in PRESETS.items() if st == self.sub_style), "Custom")
         self.settingsp.style_name.setText(tr(name))
 
-    def options(self) -> Options:
+    def options(self, *, video_note: str = "") -> Options:
         style = None if self.sub_style == DEFAULT else self.sub_style
         c = self.cfg
         opts = Options(
@@ -451,25 +475,22 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
             llm_model=None if self.engine else self.home.model.currentData(),
             llm_url=c.server_url,
             engine=self.engine,
-            parallel=max(1, min(4, int(c.parallel or 2))),
+            parallel=_clamp_int(c.parallel, 1, 4, 2),
             auto_glossary=bool(self.settingsp.glossary.currentData()),
             style=style,
             voices=bool(self.settingsp.voices.currentData()),
             scene_pass=bool(self.settingsp.scene_pass.currentData()),
         )
         # pre-merge shim: pass these directly to Options(...) once translator-backend merges
-        ctx_before = getattr(c, "context_before", None)
-        ctx_after = getattr(c, "context_after", None)
-        temp = getattr(c, "temperature", None)
         extra: dict[str, Any] = {
             "llm_api_key": str(getattr(c, "server_api_key", "") or ""),
-            "batch_size": int(getattr(c, "batch_size", 25) or 25),
-            "context_before": 8 if ctx_before is None else int(ctx_before),
-            "context_after": 3 if ctx_after is None else int(ctx_after),
-            "temperature": 0.3 if temp is None else float(temp),
+            "batch_size": _clamp_int(getattr(c, "batch_size", 25), 5, 60, 25),
+            "context_before": _clamp_int(getattr(c, "context_before", 8), 0, 30, 8),
+            "context_after": _clamp_int(getattr(c, "context_after", 3), 0, 15, 3),
+            "temperature": _clamp_float(getattr(c, "temperature", 0.3), 0.0, 1.0, 0.3),
             "custom_instructions": str(getattr(c, "custom_instructions", "") or ""),
             "system_prompt_override": str(getattr(c, "system_prompt_override", "") or ""),
-            "video_note": self.jobp.video_note.text().strip(),
+            "video_note": video_note.strip(),
         }
         for key, value in extra.items():
             if key in Options.__dataclass_fields__:
@@ -486,8 +507,8 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         path = self.cfg.builtin_model_path() if self.cfg.provider == "builtin" else None
         if path is not None:
             use_gpu = getattr(self.cfg, "builtin_device", "auto") != "cpu"
-            parallel = max(1, min(4, int(self.cfg.parallel or 2)))
-            ctx = int(getattr(self.cfg, "builtin_ctx", 8192) or 8192)
+            parallel = _clamp_int(self.cfg.parallel, 1, 4, 2)
+            ctx = _clamp_int(getattr(self.cfg, "builtin_ctx", 8192), 2048, 65536, 8192)
             self.engine = BuiltinEngine(path, use_gpu=use_gpu, parallel=parallel, ctx_per_request=ctx)
         self._show_translator_info()
 
@@ -497,7 +518,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
 
     def _show_translator_info(self) -> None:
         if self.cfg.provider == "builtin":
-            ctx = int(getattr(self.cfg, "builtin_ctx", 8192) or 8192)
+            ctx = _clamp_int(getattr(self.cfg, "builtin_ctx", 8192), 2048, 65536, 8192)
             ctx_label = f"{ctx // 1024}k" if ctx % 1024 == 0 else str(ctx)
             self.settingsp.translator_info.setText(
                 tr("Built-in · {m} · {ctx} ctx", m=self._builtin_label(), ctx=ctx_label)
@@ -538,10 +559,15 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         self.cfg = dlg.result_cfg
         self.cfg.save()
         self._make_engine()
+        if self.engine is None:
+            self.top.set_engine(tr("Checking translator…"), False)
+            self.home.set_models([], None, None)
         self.check_engine()
         self.toast(tr("Translator settings saved."), "ok")
 
     def check_engine(self) -> None:
+        self._engine_req += 1
+        req = self._engine_req
         if self.engine is not None:  # built-in: nothing to poll — ready if the model file is there
             ok = self.engine.model.exists()
             self.top.set_engine(tr("Translator ready · {model}", model=self._builtin_label()) if ok else
@@ -563,13 +589,15 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
                 if "api_key" in inspect.signature(LMStudio.__init__).parameters:
                     kwargs["api_key"] = api_key
                 models = LMStudio(url, **kwargs).list_models()
-                self.bus.engine.emit({"ok": True, "models": models})
+                self.bus.engine.emit({"ok": True, "models": models, "req": req})
             except Exception as e:
-                self.bus.engine.emit({"ok": False, "error": str(e)})
+                self.bus.engine.emit({"ok": False, "error": str(e), "req": req})
 
         threading.Thread(target=work, daemon=True).start()
 
     def _on_engine(self, st: dict) -> None:
+        if self.engine is not None or st.get("req", self._engine_req) != self._engine_req:
+            return
         if not st["ok"]:
             self.top.set_engine(tr("Translator server isn't running — start its server"), False)
             return
@@ -699,7 +727,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
             retranscribe = True
             retranslate = True
             self._force_retranscribe = False
-        opt = self.options()
+        opt = self.options(video_note=self.jobp.video_note.text().strip())
         opt.retranscribe = retranscribe
         opt.retranslate = retranslate
         if asr_model:
@@ -990,7 +1018,7 @@ class MainWindow(HomeMixin, LibraryMixin, QueueMixin, QMainWindow):
         if not self._take_gpu(self.video.name):
             return
         self._retranslating = True
-        video, opt = self.video, self.options()
+        video, opt = self.video, self.options(video_note=self.jobp.video_note.text().strip())
         self.jobp.eta.setText(
             tr("Translating again…") if len(ids) == 1 else tr("Translating {n} lines again…", n=len(ids))
         )

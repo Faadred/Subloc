@@ -21,7 +21,7 @@ from subloc.config import Config, migrate_qsettings
 from subloc.models import Cue, Project
 from subloc.pipeline import project_path
 from subloc.style import DEFAULT, PRESETS, SubStyle
-from subloc.ui.app import shift_cues
+from subloc.ui.app import MainWindow, _clamp_float, _clamp_int, shift_cues
 from subloc.ui.i18n import AR
 from subloc.ui.pages import JobPage, QueueDelegate, SettingsPage
 
@@ -258,6 +258,57 @@ def test_job_page_video_note_visibility(qapp):
 
     page.set_state("ready")
     assert not page.note_row.isHidden()
+
+
+def test_i18n_has_translator_engine_llama_key():
+    assert "Translator engine (llama.cpp)" in AR
+
+
+def test_clamp_helpers_handle_invalid_values():
+    assert _clamp_int(None, 2048, 65536, 8192) == 8192
+    assert _clamp_int(True, 1, 4, 2) == 2
+    assert _clamp_int("bad", 5, 60, 25) == 25
+    assert _clamp_int(100, 2048, 65536, 8192) == 2048
+    assert _clamp_int(999999, 2048, 65536, 8192) == 65536
+    assert _clamp_int(0, 0, 30, 8) == 0
+
+    assert _clamp_float(None, 0.0, 1.0, 0.3) == 0.3
+    assert _clamp_float(False, 0.0, 1.0, 0.3) == 0.3
+    assert _clamp_float("oops", 0.0, 1.0, 0.3) == 0.3
+    assert _clamp_float(float("nan"), 0.0, 1.0, 0.3) == 0.3
+    assert _clamp_float(float("inf"), 0.0, 1.0, 0.3) == 0.3
+    assert _clamp_float(-2.0, 0.0, 1.0, 0.3) == 0.0
+    assert _clamp_float(2.5, 0.0, 1.0, 0.3) == 1.0
+    assert _clamp_float(0.0, 0.0, 1.0, 0.3) == 0.0
+
+
+def test_options_video_note_defaults_empty_and_ignores_stale_engine_poll(qapp):
+    import inspect
+
+    sig = inspect.signature(MainWindow.options)
+    assert "video_note" in sig.parameters
+    assert sig.parameters["video_note"].default == ""
+
+    # Simulate _on_engine ignoring stale response when req != _engine_req or engine is built-in
+    called = []
+
+    class FakeTop:
+        def set_engine(self, text, ok):
+            called.append((text, ok))
+
+    dummy = type(
+        "Dummy",
+        (),
+        {"engine": None, "_engine_req": 5, "top": FakeTop(), "home": None, "cfg": Config()},
+    )()
+    MainWindow._on_engine(dummy, {"ok": False, "error": "stale", "req": 4})
+    assert called == []
+    dummy.engine = object()
+    MainWindow._on_engine(dummy, {"ok": False, "error": "after switch", "req": 5})
+    assert called == []
+    dummy.engine = None
+    MainWindow._on_engine(dummy, {"ok": False, "error": "offline", "req": 5})
+    assert len(called) == 1 and called[0][1] is False
 
 
 def test_i18n_no_missing_tr_keys():
