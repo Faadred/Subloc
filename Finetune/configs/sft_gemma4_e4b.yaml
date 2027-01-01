@@ -1,0 +1,108 @@
+# ==============================================================================
+# Subloc-Gemma4-E4B — Starter SFT (+ Optional DPO) & GGUF Export Configuration
+# ==============================================================================
+# Hardware baseline : NVIDIA RTX 4090 (24 GB VRAM, Ada sm_89) + 96 GB RAM
+# Runtime env       : WSL2 Ubuntu (separate venv; see Finetune/requirements.txt)
+# Reference docs    : https://unsloth.ai/docs/models/gemma-4/train.md
+#                     Finetune/RESEARCH_REPORT.md (Section 3)
+# ==============================================================================
+
+run:
+  name: "subloc-gemma4-e4b-v1-pilot"
+  seed: 42
+  output_dir: "Finetune/outputs/sft_gemma4_e4b_v1"
+  logging_steps: 10
+  eval_steps: 100
+  save_steps: 200
+  save_total_limit: 3
+
+model:
+  # Official Apache 2.0 ungated base (do NOT use HauhauCS GGUF-only repo as base!).
+  # Alternative: "google/gemma-4-E4B-it" or "unsloth/gemma-4-E4B-it-unsloth-bnb-4bit" (QLoRA).
+  base_model: "unsloth/gemma-4-E4B-it"
+  max_seq_length: 8192
+  # False = BF16 LoRA (~16-17 GB VRAM on RTX 4090, cleaner gradients for Arabic morphology).
+  # True  = 4-bit QLoRA (~10-12 GB VRAM, more headroom if batch size or context grows).
+  load_in_4bit: false
+  dtype: "bfloat16"
+
+chat_template:
+  # CRITICAL: Subloc sends reasoning_effort="none" (subloc/llm.py).
+  # Use non-thinking "gemma-4" template (NEVER "gemma-4-thinking") and omit <|channel>thought.
+  name: "gemma-4"
+  # Gemma 4 replaced <start_of_turn>/<end_of_turn> with <|turn>/<turn|>.
+  # Always verify decoded non-(-100) labels on train_dataset[0] before launching a full run!
+  train_on_responses_only: true
+  instruction_part: "<|turn>user\n"
+  response_part: "<|turn>model\n"
+
+lora:
+  # Use r=16 / alpha=32 for the 2k-batch pilot; scale to r=32 / alpha=64 for full 10k-15k v1.
+  r: 32
+  lora_alpha: 64
+  lora_dropout: 0.0
+  bias: "none"
+  use_gradient_checkpointing: "unsloth"
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+    - "gate_proj"
+    - "up_proj"
+    - "down_proj"
+
+data:
+  train_file: "Finetune/data/processed/train_sft.jsonl"
+  eval_file: "Finetune/data/eval/val_sft.jsonl"
+  packing: false  # Keep false when using strict per-batch response masking
+
+sft:
+  # Note: Gemma 4 E4B initial loss starting around 13-15 is normal per Unsloth docs.
+  num_train_epochs: 2
+  per_device_train_batch_size: 1
+  per_device_eval_batch_size: 1
+  gradient_accumulation_steps: 16  # Effective batch size = 16
+  learning_rate: 1.0e-4            # 1e-4 for BF16 LoRA (up to 2e-4 for 4-bit QLoRA)
+  lr_scheduler_type: "cosine"
+  warmup_ratio: 0.05
+  weight_decay: 0.01
+  max_grad_norm: 1.0
+  optim: "adamw_8bit"
+  bf16: true
+  fp16: false
+
+# Optional Stage-2 preference tuning on auto-mined (chosen, rejected) failure pairs
+# (truncation, stiff calques, Latin leaks, wrong listener gender/to agreement, broken JSON).
+dpo:
+  enabled: false
+  train_file: "Finetune/data/processed/train_dpo.jsonl"
+  eval_file: "Finetune/data/eval/val_dpo.jsonl"
+  output_dir: "Finetune/outputs/dpo_gemma4_e4b_v1"
+  num_train_epochs: 1
+  per_device_train_batch_size: 1
+  gradient_accumulation_steps: 16
+  learning_rate: 3.0e-6            # 20-50x lower than SFT to avoid Arabic grammar drift
+  beta: 0.2                        # Conservative 0.1-0.3 range for MT/structured output
+  max_prompt_length: 6144
+  max_length: 8192
+  lr_scheduler_type: "cosine"
+  warmup_ratio: 0.1
+  optim: "adamw_8bit"
+  bf16: true
+
+export:
+  merged_bf16_dir: "Finetune/outputs/subloc-gemma4-e4b-merged-bf16"
+  bf16_gguf: "Finetune/models/subloc-gemma4-e4b-bf16.gguf"
+  imatrix_corpus: "Finetune/data/processed/calibration_multilingual_subs.txt"
+  imatrix_file: "Finetune/models/subloc-gemma4-e4b.imatrix.gguf"
+  quantizations:
+    - name: "Q4_K_M"
+      outfile: "Finetune/models/subloc-gemma4-e4b-Q4_K_M.gguf"
+      # Protect Gemma 4 PLE / Arabic token embeddings & output head at 8-bit
+      token_embedding_type: "q8_0"
+      output_tensor_type: "q8_0"
+    - name: "Q6_K"
+      outfile: "Finetune/models/subloc-gemma4-e4b-Q6_K.gguf"
+      token_embedding_type: null
+      output_tensor_type: null

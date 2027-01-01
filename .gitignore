@@ -10,7 +10,7 @@ vids/
 # Local environment, caches, downloaded models
 .venv/
 .tools/
-models/
+/models/
 /llama/
 /downloads/
 __pycache__/

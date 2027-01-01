@@ -1,0 +1,43 @@
+# ==============================================================================
+# Subloc Fine-Tuning Requirements (SEPARATE TRAINING VENV — DO NOT INSTALL IN .venv!)
+# ==============================================================================
+# Target environment: WSL2 Ubuntu on Windows host with NVIDIA RTX 4090 (24 GB VRAM)
+#
+# Recommended setup order inside WSL2 Ubuntu (~/venvs/subloc-ft):
+#   1. Do NOT install CUDA Toolkit inside WSL2 (WSL2 uses the Windows host NVIDIA driver).
+#   2. Create a clean Python 3.12 venv:
+#        python3.12 -m venv ~/venvs/subloc-ft
+#        source ~/venvs/subloc-ft/bin/activate
+#   3. Install PyTorch with matching CUDA wheels FIRST (let torch pin its own triton!):
+#        pip install --upgrade pip
+#        pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
+#   4. NEVER run `pip install -U triton` independently (breaks PyTorch's pinned Triton ABI).
+#   5. Install the packages below:
+#        pip install -r Finetune/requirements.txt
+#   6. Note: `Finetune/scripts/schema_validator.py` runs directly with Subloc's runtime
+#      `.venv` (pure Python + `subloc` package, zero extra dependencies required).
+# ==============================================================================
+
+# --- Core Fine-Tuning Stack (Unsloth + Hugging Face TRL / PEFT) ---
+# transformers >= 5.0.0 is required for Gemma 4 architecture & llama.cpp convert_hf_to_gguf.py
+unsloth
+transformers>=5.0.0
+trl>=0.15.0
+peft>=0.15.0
+accelerate>=1.4.0
+bitsandbytes>=0.45.0
+datasets>=3.3.0
+huggingface-hub>=0.29.0
+sentencepiece>=0.2.0
+protobuf>=5.29.0
+
+# --- Config, Data Prep & Distillation Utilities ---
+pyyaml>=6.0.2
+httpx>=0.27.0
+tqdm>=4.67.0
+jsonschema>=4.23.0
+
+# --- Evaluation & Metrics (Gold Eval Set / FLORES+ / IWSLT) ---
+sacrebleu>=2.5.1
+# Optional semantic MT metrics (install if running COMET / chrF++ benchmarks):
+# unbabel-comet>=2.2.4

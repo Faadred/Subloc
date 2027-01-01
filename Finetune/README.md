@@ -1,0 +1,176 @@
+# Subloc Fine-Tuning Workspace (`Subloc-Gemma4-E4B`)
+
+<div dir="rtl">
+
+## ملخّص سريع (بالعربية)
+
+تهدف مساحة العمل هذه (`Finetune/`) إلى **تخصيص نموذج `Gemma 4 E4B`** (~4.5B معامل نشط / ~8B إجمالي، وحجم ~5.3–5.6 GB بصيغة `Q4_K_M`) لإنتاج **`Subloc-Gemma4-E4B`**: نموذج محلي سريع ومتخصص في ترجمة ترجمات الفيديو (Subtitles) بتنسيق JSON الدقيق الخاص بتطبيق **Subloc (`v3`)** وبأسلوب **الفصحى البيضاء المبسّطة** على غرار Netflix و Prime Video (ترجمة كاملة دون اقتطاع، تعريب الأسماء الأجنبية، احترام جنس المخاطَب بصيغة الياء الظاهرة `أنتي / لكي / كنتي`، وتفادي الأحرف الفارسية)، مع الحفاظ على قدرات النموذج متعددة اللغات.
+
+- **نموذج الأساس:** `unsloth/gemma-4-E4B-it` أو `google/gemma-4-E4B-it` (رخصة **Apache 2.0**، أوزان `safetensors` مفتوحة). *(ملاحظة: النموذج الافتراضي الحالي في Subloc وهو `HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive` متوفر بصيغة `GGUF` فقط ولا يمكن تدريبه مباشرة.)*
+- **الاستراتيجية المعتمدة:** عدم التدريب على ملفات `OpenSubtitles` العربية الخام المشوّشة؛ بل **تقطير البيانات (Teacher Distillation)** محلياً بتكلفة `$0` باستخدام نماذج Apache 2.0 قوية (`gemma-4-26B-A4B-it` و `gemma-4-31B-it` و `Qwen3-32B`) فوق نصوص مصدرية نظيفة وبنفس نافذة سياق Subloc (`before=8`، `after=3`، `batch=25`)، يليها تحقق آلي صارم عبر `scripts/schema_validator.py`، ثم تدريب **BF16 LoRA / QLoRA** (عبر Unsloth + TRL داخل **WSL2 Ubuntu**)، ثم **DPO** اختياري، ثم تحويل `GGUF` مع **`imatrix` متعدد اللغات**.
+- **العتاد المرجعي:** بطاقة **RTX 4090 (24 GB VRAM)** + **96 GB RAM** على نظام Windows + WSL2 Ubuntu (بيئة Python معزولة تماماً عن `.venv` الخاصة بالتطبيق).
+- **للتفاصيل الكاملة والروابط الموثّقة:** راجع [RESEARCH_REPORT.md](RESEARCH_REPORT.md).
+
+</div>
+
+---
+
+## 1. Mission & Target Model
+
+| Item | Specification |
+| --- | --- |
+| **Target Model Name** | **`Subloc-Gemma4-E4B`** |
+| **Base Checkpoint** | [`unsloth/gemma-4-E4B-it`](https://huggingface.co/unsloth/gemma-4-E4B-it) / [`google/gemma-4-E4B-it`](https://huggingface.co/google/gemma-4-E4B-it) (**Apache 2.0**, ungated BF16 safetensors). *Do NOT attempt to train from Subloc's current default `HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive` (`subloc/catalog.py`) — it is GGUF-only (no `.safetensors`).* |
+| **Architecture Specs** | ~4.5B effective / ~8B total parameters, 42 layers with **Per-Layer Embeddings (PLE)**, shared KV layers (`num_kv_shared_layers`), 128K native context. |
+| **Runtime Target Size** | **~5.3–5.6 GB** (`Q4_K_M` GGUF with `q8_0` token embeddings & output tensor, fits 6–8 GB GPUs) + `Q6_K` quality reference build. |
+| **Primary Objective** | Master Subloc's exact `v3` JSON subtitle format, eliminate 4B clause truncations, nail Netflix/Prime natural MSA Arabic (idiomatic dialogue, full proper-noun Arabization, visible feminine `ي`, zero Persian/Latin leaks, accurate `to`/`speaker`/`voice` agreement), and preserve multilingual fidelity (`en`, `ja`, `ko`, `tr`, `it`, `es`, `fr`, `de` → `ar`, plus ~10% non-Arabic target retention). |
+
+---
+
+## 2. Hardware & Environment Baseline
+
+- **Workstation:** NVIDIA **RTX 4090 (24 GB VRAM, Ada `sm_89`)**, **96 GB system RAM**, Windows host + **WSL2 Ubuntu**.
+- **Training environment:** Run Unsloth/TRL inside a **dedicated WSL2 Ubuntu venv** (e.g., `~/venvs/subloc-ft`) using [`Finetune/requirements.txt`](requirements.txt). **Never** install PyTorch/Unsloth training packages into Subloc's Windows runtime `.venv`.
+- **Critical WSL2 rules (see [RESEARCH_REPORT.md §3](RESEARCH_REPORT.md)):**
+  - Keep a current Windows host NVIDIA driver (570+/580+); **do NOT** install CUDA Toolkit inside WSL2.
+  - Set `memory=48GB` under `[wsl2]` in `C:\Users\<User>\.wslconfig` (prevents compiler OOMs with 96 GB host RAM).
+  - Install PyTorch CUDA wheels **first**, then `unsloth`; **never** run `pip install -U triton` independently.
+  - Set `export TORCH_CUDA_ARCH_LIST="8.9"` if compiling extensions from source.
+- **VRAM budget on RTX 4090 (24 GB):**
+  - **BF16 LoRA (`load_in_4bit=False`):** ~16–17 GB VRAM — **recommended** for cleaner Arabic gradients.
+  - **4-bit QLoRA (`load_in_4bit=True`):** ~10–12 GB VRAM (up to ~17 GB at large context) — maximum headroom for `max_seq_length=8192`.
+  - **Full Fine-Tuning (FFT):** 32 GB+ VRAM (out of budget on single 4090).
+
+---
+
+## 3. Directory Map (Tracked vs. Git-Ignored)
+
+Aligned strictly with [`.gitignore`](../.gitignore):
+
+```text
+Finetune/
+├── README.md                      # [tracked] Bilingual overview & self-contained handoff guide
+├── RESEARCH_REPORT.md             # [tracked] Full verified Arabic/English research report (URLs, licenses, stack)
+├── requirements.txt               # [tracked] Separate WSL2 training venv dependencies (NOT Subloc .venv)
+├── configs/
+│   ├── sft_gemma4_e4b.yaml        # [tracked] Starter Unsloth/TRL SFT (+ optional DPO) & GGUF/imatrix config
+│   └── dataset_mix.yaml           # [tracked] Language ratios, teacher roles, quality thresholds & eval plan
+├── scripts/
+│   └── schema_validator.py        # [tracked] Validates JSONL files against Subloc v3 invariants (runs in .venv)
+├── data/
+│   ├── raw/                       # [git-ignored except .gitkeep] Downloaded corpora & raw teacher outputs
+│   ├── processed/                 # [git-ignored except .gitkeep] Filtered SFT/DPO JSONL & imatrix calibration text
+│   └── eval/                      # [git-ignored except .gitkeep] Held-out Gold Eval Set & public benchmark splits
+├── checkpoints/                   # [git-ignored] Intermediate LoRA/trainer checkpoints
+├── outputs/                       # [git-ignored except .gitkeep] Merged BF16 safetensors & eval reports
+└── models/                        # [git-ignored except .gitkeep] Exported BF16 / Q4_K_M / Q6_K .gguf & .imatrix.gguf
+```
+
+> **Privacy & Copyright Rule:** Never commit raw corpora, copyrighted subtitles, model weights, or private local test media into git.
+
+---
+
+## 4. Exact Subloc `v3` Training JSONL Format
+
+Every training record **must mirror `subloc/translate.py` and `subloc/langs.py` verbatim** so there is zero train/inference mismatch:
+
+- **System prompt:** Generated by `subloc.translate.default_system_prompt(src, tgt, tgt_code, title, voices, given, has_asr=..., has_special_kinds=...)`, which includes `NUMBERS_RULE`, `TARGET_BRIEF["ar"]` (Netflix/Prime natural MSA, translate titles/roles, Arabize foreign proper nouns, visible feminine `ي` like `أنتي / لكي / كنتي / يمكنكي`), and optionally `VOICES_RULE` / `GIVEN_RULE`.
+- **User prompt:** Generated by `subloc.translate._user(batch, before, after, continues, src, tgt, tgt_code, who, given, all_given, src_code)`:
+  - Optional glossary prefix (`Names and terms — use these spellings whenever the word is that name or term:`).
+  - Optional `CONTEXT ONLY — previous lines, do not translate or repeat:` (default `CONTEXT_BEFORE = 8`, paired with previous translations when available).
+  - Optional `CONTEXT ONLY — upcoming lines, do not translate:` (default `CONTEXT_AFTER = 3`).
+  - Optional `People speaking (voice from the audio):` scene roster when diarization/voices are active.
+  - Main batch instruction + optional `continues` note (SOV-aware for `ja`, `ko`, `tr`, `hi`, `ur`, `fa`, etc.) + one JSON cue per line (default `BATCH = 25`):
+    - Minimal cue: `{"id": 1, "text": "..."}`
+    - Optional keys: `"scene"`, `"speaker"`, `"voice"` (`"man"` / `"woman"`), `"to"`, `"to_voice"`, `"lang"` (when `src == "several languages"`), `"kind"` (`"song"` / `"caption"`), `"continues": true`.
+    - **CRITICAL (`v3`):** There is **NO `"max_chars"` field** in input cues (removed in Subloc `v3` because it caused 4B clause truncations).
+- **Assistant JSON target:** Matches `subloc.translate.schema_for(batch, to)`:
+  - Standard batch: `{"lines": [{"id": 1, "src": "<opening words>", "text": "<complete translation>"}]}`
+  - Voices / given-listener batch: `{"lines": [{"id": 1, "src": "<opening words>", "to": "S2", "text": "<complete translation>"}]}`
+- **Gemma 4 Chat Template (CRITICAL):**
+  - Gemma 4 uses **`<|turn>user\n...<turn|>`** and **`<|turn>model\n...<turn|>`** (NOT Gemma 3's `<start_of_turn>`/`<end_of_turn>`).
+  - `subloc/llm.py` sends **`reasoning_effort="none"`** on every call. Train strictly with `chat_template="gemma-4"` (**NOT** `"gemma-4-thinking"`), **never** include `<|channel>thought` blocks in assistant outputs, and apply `train_on_responses_only` (`instruction_part="<|turn>user\n"`, `response_part="<|turn>model\n"`).
+
+### Example Training JSONL Record (Single-Line JSON Object)
+
+```json
+{
+  "messages": [
+    {
+      "role": "system",
+      "content": "You are a professional subtitle translator translating video subtitles from English into Arabic.\n\nCore rules:\n... (exact output of subloc.translate.default_system_prompt)"
+    },
+    {
+      "role": "user",
+      "content": "CONTEXT ONLY — previous lines, do not translate or repeat:\n[S1] English: Are we still on for tonight?\nArabic: هل ما زلنا على موعدنا الليلة؟\n\nPeople speaking (voice from the audio):\nscene 1: S1 (man), S2 (woman)\n\nTranslate every line below completely into Arabic. Return exactly one output item per id, same ids, in the same order...\nFor each item, copy the opening words of THAT line's original text into \"src\", then who the line is spoken to in \"to\", then write the full, complete translation of that entire line in \"text\".\n\n{\"id\": 10, \"text\": \"Did you bring the new iPhone 15 and the S13 key?\", \"scene\": 1, \"speaker\": \"S1\", \"voice\": \"man\"}\n{\"id\": 11, \"text\": \"Yes, I packed both before leaving Tokyo.\", \"scene\": 1, \"speaker\": \"S2\", \"voice\": \"woman\"}"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"lines\": [{\"id\": 10, \"src\": \"Did you bring\", \"to\": \"S2\", \"text\": \"هل أحضرتي هاتف iPhone 15 الجديد ومفتاح S13؟\"}, {\"id\": 11, \"src\": \"Yes, I packed\", \"to\": \"S1\", \"text\": \"نعم، وضبت كليهما قبل مغادرة طوكيو.\"}]}"
+    }
+  ],
+  "meta": {
+    "src_code": "en",
+    "tgt_code": "ar",
+    "source_corpus": "synthetic_example",
+    "teacher": "google/gemma-4-26B-A4B-it"
+  }
+}
+```
+
+---
+
+## 5. Quick-Start Workflow (Phase 1 → Phase 5)
+
+1. **Phase 1 — Data Collection & Local Apache-2.0 Distillation:**
+   - Gather clean open-licensed source transcripts (`JESC` CC BY-SA 4.0, `Blender Open Movies` CC BY, `Mozilla Common Voice` CC0, `LibriSpeech` CC BY 4.0, filtered `Tatoeba` CC BY, and research-scoped `OpenSubtitles2024` / `TED2020`).
+   - Slice into sliding Subloc `v3` windows (`batch=25`, `before=8`, `after=3`, `configs/dataset_mix.yaml`) and distill locally at `$0` via `llama-server --jinja` running **`google/gemma-4-26B-A4B-it`** (fast bulk, ~150–180 tok/s on 4090) + **`google/gemma-4-31B-it`** / **`Qwen/Qwen3-32B`** (hard idioms, JA/KO cross-check, DPO `chosen`).
+   - Start with a **2,000-batch pilot** (~40k–50k lines) before scaling to **10,000–15,000 batches** for v1.
+2. **Phase 2 — Automated Validation & Filtering (`scripts/schema_validator.py`):**
+   - Run directly with Subloc's runtime `.venv` (no training packages needed):
+     ```powershell
+     .venv\Scripts\python Finetune\scripts\schema_validator.py Finetune\data\raw\distilled_pilot.jsonl `
+       --write-clean Finetune\data\processed\train_sft.jsonl `
+       --write-rejected Finetune\data\raw\rejected_for_dpo.jsonl
+     ```
+   - Checks strict `{"lines": [...]}` JSON, exact ordered IDs, zero duplicates, `src` anchoring (`subloc.translate.anchored`), `to` addressee validity, zero Persian letters (`subloc.langs._ARABIC_LETTERS` + `چ`), zero disallowed Latin words (allowing alphanumeric codes like `iPhone 15`, `S13`), no stale `max_chars`, no `<|channel>thought` leaks, and length-ratio truncation bounds.
+3. **Phase 3 — SFT LoRA (+ Optional Stage-2 DPO) in WSL2:**
+   - Train `unsloth/gemma-4-E4B-it` using `configs/sft_gemma4_e4b.yaml` (`BF16 LoRA` or `4-bit QLoRA`, `r=32`, `alpha=64`, `max_seq_length=8192`, `train_on_responses_only`, 2 epochs). Verify decoded active labels on `train_dataset[0]` first! (Initial loss ~13–15 is normal on Gemma 4 E4B.)
+   - Optionally run 1 epoch of **DPO** (`lr=2e-6..5e-6`, `beta=0.1..0.3`) on auto-mined `(chosen, rejected)` pairs targeting truncation, stiff calques, Latin leaks, and gender mistakes.
+4. **Phase 4 — BF16 Merge, GGUF Conversion & Multilingual `imatrix` Quantization:**
+   - Merge LoRA via `save_pretrained_merged(..., save_method="merged_16bit")`.
+   - Convert with a separate up-to-date full `llama.cpp` clone (`transformers>=5.0.0`, tracking PLE fix [`ggml-org/llama.cpp#22243`](https://github.com/ggml-org/llama.cpp/issues/22243)) via `convert_hf_to_gguf.py --outtype bf16`.
+   - Compute `llama-imatrix -ngl 99 --parse-special --output-frequency 10` on a **multilingual subtitle calibration file** (40% AR / 25% EN / 15% JA / 10% KO+TR / 10% Subloc JSON).
+   - Quantize to **`Q4_K_M`** with `--token-embedding-type q8_0 --output-tensor-type q8_0` (daily driver) plus **`Q6_K`** (near-lossless reference).
+5. **Phase 5 — Gold Eval Benchmark & Subloc Integration Verification:**
+   - Score against `FLORES+` (`devtest`), `IWSLT 2017` (`en-ar`), `OpenSubtitles2024` held-out test sets, and a 400–500 line **Gold Eval Set** (+ private local real-video clips never committed to git).
+   - Load `Finetune/models/subloc-gemma4-e4b-Q4_K_M.gguf` inside Subloc via **Translator settings… → Choose .gguf…** (update Subloc's `llama.cpp` first via **Check for a newer version**), verify `<data_dir>/logs/translator-engine.log`, and compare head-to-head against the stock `HauhauCS` default.
+
+---
+
+## 6. Live Status & Next Steps Checklist
+
+> **For future sessions:** Update these checkboxes as milestones complete.
+
+- [x] **Phase 0 — Workspace & Research Foundation:**
+  - [x] Verified open datasets, subtitle APIs, legal/licensing boundaries, and quality hazards ([RESEARCH_REPORT.md](RESEARCH_REPORT.md))
+  - [x] Verified Gemma 4 E4B architecture, Apache 2.0 base checkpoints, Unsloth/TRL WSL2 stack, local teachers, DPO & `imatrix` GGUF export ([RESEARCH_REPORT.md](RESEARCH_REPORT.md))
+  - [x] Created `Finetune/` directory layout, `.gitignore` rules, `requirements.txt`, and starter YAML configs (`configs/sft_gemma4_e4b.yaml`, `configs/dataset_mix.yaml`)
+  - [x] Built & unit-tested `scripts/schema_validator.py` (`tests/test_finetune_validator.py`)
+- [ ] **Phase 1 — Pilot Data & Gold Eval Set (2k batches + 450 eval lines):**
+  - [ ] Build `scripts/prepare_sources.py` to sample clean open sources into Subloc `v3` sliding windows
+  - [ ] Build `scripts/distill_local.py` targeting local `llama-server --jinja` (`gemma-4-26B-A4B-it` / `31B-it` / `Qwen3-32B`)
+  - [ ] Assemble held-out Gold Eval Set (400–500 lines) + public `FLORES+` / `IWSLT 2017` / `OpenSubtitles2024` eval slices
+  - [ ] Validate pilot dataset with `scripts/schema_validator.py` (target: 100% pass on clean split)
+- [ ] **Phase 2 — Pilot Training & GGUF Pipeline Smoke Test:**
+  - [ ] Set up WSL2 Ubuntu venv (`~/venvs/subloc-ft`, `.wslconfig memory=48GB`)
+  - [ ] Build `scripts/train_sft.py` with `train_on_responses_only` label-mask sanity print
+  - [ ] Run 2k-batch pilot SFT → merge BF16 → `imatrix` → `Q4_K_M` + `Q6_K`
+  - [ ] Verify GGUF loads cleanly in Subloc (`--jinja`, zero schema retries) and beats stock baseline on Gold Eval
+- [ ] **Phase 3 — Full v1 Scale-Up (10k–15k batches) + Optional DPO:**
+  - [ ] Distill & filter full v1 dataset (90% AR mix + 10% multi-target retention)
+  - [ ] Train full v1 BF16 LoRA SFT; mine residual failure pairs for Stage-2 DPO if needed
+  - [ ] Re-quantize with full multilingual subtitle `imatrix` (`Q4_K_M` + `Q6_K`)
+- [ ] **Phase 4 — Final Evaluation & Release Decision:**
+  - [ ] Complete head-to-head benchmark vs stock `Gemma4-E4B` & `Gemma 4 26B` (Arabic quality, truncation rate, gender accuracy, non-Arabic retention, tok/s)
+  - [ ] Decide whether to publish `Subloc-Gemma4-E4B-GGUF` on Hugging Face (Apache 2.0) and wire into `subloc/catalog.py`

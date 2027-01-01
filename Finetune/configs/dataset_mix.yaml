@@ -1,0 +1,111 @@
+# ==============================================================================
+# Subloc-Gemma4-E4B — Dataset Mix, Distillation & Automated Quality Gate Config
+# ==============================================================================
+# Matches Subloc v3 runtime prompt structure (subloc/translate.py, subloc/langs.py):
+#   - BATCH = 25, CONTEXT_BEFORE = 8, CONTEXT_AFTER = 3
+#   - Strict JSON output: {"lines": [{"id", "src", ("to"), "text"}]}
+#   - NO stale "max_chars" input field!
+# Reference: Finetune/RESEARCH_REPORT.md (Sections 1, 2, 4)
+# ==============================================================================
+
+schema:
+  version: "subloc-v3"
+  batch_size: 25
+  context_before: 8
+  context_after: 3
+  include_max_chars: false  # Removed in Subloc v3 (caused 4B clause truncations)
+  include_voices_fraction: 0.25   # 25% of batches include speaker/voice/to scene context
+  include_glossary_fraction: 0.20 # 20% of batches include relevant proper-noun glossary rules
+  include_continues_fraction: 0.30 # Natural SOV/split-sentence continuations
+
+scale:
+  pilot_batches: 2000       # ~40k-50k subtitle lines (fast end-to-end validation run)
+  v1_target_batches: 12000  # ~250k-300k subtitle lines (target range: 10k-15k batches)
+
+# Overall target-language split (prevents catastrophic forgetting on non-Arabic targets)
+target_split:
+  arabic_target: 0.90             # -> ar (Netflix/Prime natural MSA + visible feminine ي)
+  multilingual_retention: 0.10    # -> es / fr / de / en / ja replay batches
+
+# Source-language mix inside the 90% Arabic-target slice (sums to 1.00)
+arabic_source_mix:
+  en: 0.40       # Films, series, podcasts, interviews, TED/Blender open transcripts
+  ja: 0.25       # Anime & J-drama dialogue (JESC CC BY-SA 4.0 + direct ja->ar distillation)
+  ko: 0.15       # K-drama & variety dialogue (direct ko->ar distillation, no English pivot)
+  tr: 0.10       # Turkish drama dialogue (direct tr->ar distillation)
+  eu_other: 0.10 # Italian, Spanish, French, German, Russian, Chinese, Mixed
+
+# Data provenance strategy (legally clean & high quality)
+provenance_mix:
+  local_teacher_distillation: 0.80  # Apache 2.0 local teachers over clean open source lines
+  filtered_open_parallel: 0.15      # Strictly filtered Tatoeba (CC BY) / OpenSubtitles2024 (research)
+  hard_edge_case_synthetic: 0.05    # ASR typos, song/caption kinds, mixed-lang, gender traps
+
+teachers:
+  # All Apache 2.0 local open-weight models ($0, no proprietary API distillation ToS violation)
+  primary_fast:
+    repo: "google/gemma-4-26B-A4B-it"
+    gguf_repo: "lmstudio-community/gemma-4-26B-A4B-it-GGUF"
+    role: "Bulk SFT distillation (~150-180 tok/s on RTX 4090)"
+  quality_referee:
+    repo: "google/gemma-4-31B-it"
+    role: "Hard idioms, nuance cross-check, DPO chosen generation"
+  cjk_cross_check:
+    repo: "Qwen/Qwen3-32B"
+    role: "Japanese/Korean/Chinese dropped-subject & honorific verification"
+
+# Automated quality gates enforced by Finetune/scripts/schema_validator.py & prep pipeline
+quality_filters:
+  require_exact_ids: true
+  require_ordered_ids: true
+  require_src_anchor: true
+  reject_thought_blocks: true
+  reject_stale_max_chars: true
+  arabic:
+    reject_persian_letters: true      # ژ پ ڤ گ ک ی چ (from subloc.langs._ARABIC_LETTERS + چ)
+    reject_latin_word_leaks: true     # Allows alphanumeric codes (S13, AE86, iPhone 15)
+    enforce_visible_feminine_ya: true # أنتي / لكي / كنتي / يمكنكي (subloc.langs.visible_feminine)
+    reject_dialect_score_above: 0.60  # Filter Egyptian/Levantine/Gulf out of MSA target
+  length_ratio:
+    # Character length ratio bounds: len(tgt) / len(src)
+    # Tighter guard for Latin/European sources; wider expansion band for dense CJK (ja/ko/zh)
+    min_src_chars_to_check: 25
+    default_min_ratio: 0.30
+    default_max_ratio: 3.00
+    cjk_min_src_chars_to_check: 10
+    cjk_min_ratio: 0.70
+    cjk_max_ratio: 6.50
+  reject_watermark_patterns:
+    - "opensubtitles"
+    - "subscene"
+    - "subdl"
+    - "subsource"
+    - "http://"
+    - "https://"
+    - "www."
+  deduplicate_exact_batches: true
+  max_boilerplate_repeat_ratio: 0.05
+
+# Multilingual imatrix calibration text proportions (for llama-imatrix before Q4_K_M quant)
+imatrix_calibration_mix:
+  arabic_subtitles: 0.40
+  english_subtitles: 0.25
+  japanese_dialogue: 0.15
+  korean_and_turkish_dialogue: 0.10
+  subloc_json_prompt_response: 0.10
+
+# Held-out evaluation sets (NEVER leaked into SFT or DPO training!)
+evaluation:
+  public_benchmarks:
+    - name: "FLORES+ devtest"
+      url: "https://huggingface.co/datasets/openlanguagedata/flores_plus"
+      role: "Multilingual fidelity & anti-forgetting check (-> arb_Arab & non-Arabic targets)"
+    - name: "IWSLT 2017 en-ar"
+      url: "https://huggingface.co/datasets/IWSLT/iwslt2017"
+      role: "Spoken monologue en->ar regression benchmark"
+    - name: "OpenSubtitles2024 held-out dev/test"
+      url: "https://huggingface.co/datasets/Helsinki-NLP/OpenSubtitles2024"
+      role: "Held-out subtitle-domain benchmark (2,022 test / 40-lang multi-parallel)"
+  gold_eval_set:
+    target_lines: 450  # 400-500 held-out lines across EN, JA, KO, TR, EU + voice/gender cases
+    private_real_clips_tracked_in_git: false
