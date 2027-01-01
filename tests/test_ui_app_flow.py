@@ -23,7 +23,7 @@ from subloc.pipeline import project_path
 from subloc.style import DEFAULT, PRESETS, SubStyle
 from subloc.ui.app import shift_cues
 from subloc.ui.i18n import AR
-from subloc.ui.pages import JobPage, QueueDelegate
+from subloc.ui.pages import JobPage, QueueDelegate, SettingsPage
 
 
 @pytest.fixture(scope="module")
@@ -230,6 +230,34 @@ def test_job_page_has_back_filter_and_shift_timing(qapp):
     assert page.search_box.text() == ""
     assert not page.untranslated_btn.isChecked()
     assert isinstance(QModelIndex(), QModelIndex)
+
+
+def test_settings_page_configure_translator(qapp):
+    page = SettingsPage()
+    fired = []
+    page.configure_translator.connect(lambda: fired.append(True))
+    assert page.translator_btn.text() == "Translator settings…"
+    page.translator_btn.click()
+    assert fired == [True]
+    # show_engine remains safe to call even after engine row moved to TranslatorDialog
+    page.show_engine("llama.cpp b11960", "Checking…", True)
+
+
+def test_job_page_video_note_visibility(qapp):
+    page = JobPage()
+    assert page.source.count() == 0
+    assert page.audio.count() == 0
+    page.set_state("ready")
+    assert not page.note_row.isHidden()
+    assert not page.video_note.isHidden()
+    assert page.video_note.isClearButtonEnabled()
+
+    for state in ("working", "done", "failed"):
+        page.set_state(state)
+        assert page.note_row.isHidden()
+
+    page.set_state("ready")
+    assert not page.note_row.isHidden()
 
 
 def test_i18n_no_missing_tr_keys():

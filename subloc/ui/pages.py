@@ -34,7 +34,6 @@ from ..langs import LANGS
 from ..recent import Recent, thumb_path
 from ..recent import key as recent_key
 from ..service import version
-from ..translate import MAX_PARALLEL
 from . import icons
 from . import theme as t
 from .i18n import UI_LANGS, rtl, tr
@@ -509,6 +508,19 @@ class JobPage(QWidget):
         grid.addWidget(self.choice_hint, 2, 0, 1, 2)
         left.addWidget(self.choices)
 
+        # per-video optional context note (visible in ready state even with 1 audio / 0 subs)
+        self.note_row = QFrame()
+        self.note_row.setObjectName("card")
+        note_lay = QHBoxLayout(self.note_row)
+        note_lay.setContentsMargins(14, 8, 14, 8)
+        note_lay.setSpacing(10)
+        note_lay.addWidget(label("Context note (optional)", "fieldLabel"))
+        self.video_note = QLineEdit()
+        self.video_note.setPlaceholderText("Optional context note for this video (e.g. genre, tone, relationships)…")
+        self.video_note.setClearButtonEnabled(True)
+        note_lay.addWidget(self.video_note, 1)
+        left.addWidget(self.note_row)
+
         self.stages = StageStrip()
         left.addWidget(self.stages)
         self.timeline = Timeline()
@@ -681,6 +693,7 @@ class JobPage(QWidget):
         """ready | working | done | failed"""
         ready, working, done = state == "ready", state == "working", state == "done"
         self.choices.setVisible(ready and (self.source.count() > 1 or self.audio.count() > 1))
+        self.note_row.setVisible(ready)
         self.start_btn.setVisible(ready or state == "failed")
         self.start_btn.setText(tr("Start") if ready else tr("Try again"))
         self.stop_btn.setVisible(working)
@@ -908,6 +921,7 @@ class SettingsPage(QWidget):
     edit_style = Signal()
     language = Signal(str)
     run_setup = Signal()
+    configure_translator = Signal()
     shortcuts = Signal()
     check_updates = Signal()
     find_models = Signal()
@@ -962,21 +976,32 @@ class SettingsPage(QWidget):
         select_data(self.lang, ui_lang())
         self.lang.currentIndexChanged.connect(lambda *_: self.language.emit(self.lang.currentData()))
         row("Interface language", "The app restarts its window to switch.", self.lang)
-        setup = QPushButton("Run setup again…")
-        setup.setIcon(icons.icon("settings", t.TEXT))
-        setup.clicked.connect(self.run_setup.emit)
-        more = QPushButton("Find more models…")
-        more.setIcon(icons.icon("search", t.TEXT))
-        more.clicked.connect(self.find_models.emit)
         self.translator_info = label("", "muted")
-        tb = QHBoxLayout()
-        tb.addWidget(self.translator_info, 1)
-        tb.addWidget(more)
-        tb.addWidget(setup)
+        self.translator_info.setWordWrap(True)
+        self.translator_btn = QPushButton("Translator settings…")
+        self.translator_btn.setIcon(icons.icon("settings", t.TEXT))
+        self.translator_btn.clicked.connect(self.configure_translator.emit)
+        setup = QPushButton("Run setup again…")
+        setup.setObjectName("ghost")
+        setup.clicked.connect(self.run_setup.emit)
+        tbtns = QHBoxLayout()
+        tbtns.setContentsMargins(0, 0, 0, 0)
+        tbtns.setSpacing(8)
+        tbtns.addWidget(self.translator_btn)
+        tbtns.addWidget(setup)
+        tbtns.addStretch()
+        tb = QVBoxLayout()
+        tb.setContentsMargins(0, 0, 0, 0)
+        tb.setSpacing(6)
+        tb.addWidget(self.translator_info)
+        tb.addLayout(tbtns)
         tbw = QWidget()
         tbw.setLayout(tb)
-        row("Translator", "Choose the language, translator and models again, or find more models on Hugging Face "
-            "for the built-in translator.", tbw)  # fmt: skip
+        row(
+            "Translator",
+            "Choose built-in or external server, context limits, and translation instructions.",
+            tbw,
+        )
         self.speech = combo(SPEECH)
         self.speech.setObjectName("boxed")
         self.speech.currentIndexChanged.connect(lambda *_: self.changed.emit())
@@ -986,24 +1011,6 @@ class SettingsPage(QWidget):
             "on whispers and noisy audio; downloads automatically on first use.",
             self.speech,
         )
-        self.engine_info = label("", "muted")
-        self.engine_button = QPushButton("Check for a newer version")
-        self.engine_button.setIcon(icons.icon("refresh-cw", t.TEXT))
-        self.engine_button.clicked.connect(self.check_engine.emit)
-        eb = QHBoxLayout()
-        eb.addWidget(self.engine_info, 1)
-        eb.addWidget(self.engine_button)
-        ebw = QWidget()
-        ebw.setLayout(eb)
-        row("Translator engine", "llama.cpp runs the built-in translator. Newer versions load newer kinds of models. "
-            "Asks GitHub only when you press the button.", ebw)  # fmt: skip
-        self.parallel = QComboBox()
-        self.parallel.setObjectName("boxed")
-        for n in range(1, MAX_PARALLEL + 1):
-            self.parallel.addItem(tr("{n} at once  (recommended)" if n == 2 else "{n} at once", n=n), n)
-        self.parallel.currentIndexChanged.connect(lambda *_: self.changed.emit())
-        row("Translation speed", "Requests sent to the translator at the same time. More is faster only if your "
-            "graphics card has free memory.", self.parallel)  # fmt: skip
         style = QPushButton("Change…")
         style.setIcon(icons.icon("palette", t.TEXT))
         style.clicked.connect(self.edit_style.emit)
@@ -1146,10 +1153,7 @@ class SettingsPage(QWidget):
         self._update_scene_pass()
 
     def show_engine(self, versions: str, text: str = "", busy: bool = False) -> None:
-        """The engine's version, and the button's state while an engine update downloads."""
-        self.engine_info.setText(versions)
-        self.engine_button.setText(text or tr("Check for a newer version"))
-        self.engine_button.setEnabled(not busy)
+        """Kept for compatibility; engine version/updates now live in Translator settings."""
 
     def show_update(self, text: str = "", busy: bool = False) -> None:
         """The Check for updates button shows the download's progress while an update downloads."""
