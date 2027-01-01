@@ -111,6 +111,8 @@ def test_system_prompt_default_override_and_reset(qapp):
     assert dlg.prompt_edit.toPlainText() == expected_default
     assert dlg.prompt_status.text() == "Using default"
     assert not dlg.prompt_reset_btn.isEnabled()
+    assert "{src}" in dlg.prompt_hint.text() and "{tgt}" in dlg.prompt_hint.text()
+    assert "Extra translation instructions" in dlg.prompt_hint.text()
 
     # Toggle advanced open
     dlg.adv_btn.click()
@@ -329,6 +331,9 @@ def test_ltr_and_rtl_layout_smoke(qapp, lang, direction):
         qapp.processEvents()
         dlg.adv_btn.click()
         qapp.processEvents()
+        if lang == "ar":
+            assert "تلميح:" in dlg.prompt_hint.text()
+            assert "{src}" in dlg.prompt_hint.text() and "{tgt}" in dlg.prompt_hint.text()
         dlg.provider_server.clicked.emit()
         qapp.processEvents()
         assert dlg.width() <= 820

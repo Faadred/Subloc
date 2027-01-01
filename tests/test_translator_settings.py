@@ -245,7 +245,30 @@ def test_default_system_prompt_and_alias():
     assert translate._system is translate.default_system_prompt
     p = translate.default_system_prompt("English", "Arabic", "ar")
     assert "English" in p and "Arabic" in p
-    assert translate.VOICES_RULE.strip() not in p
+    assert "Core rules:" in p
+    assert "Arabic subtitle style:" in p
+    assert "speech recognition" not in p
+    assert '"kind": "song"' not in p
+    assert "Resolve pronouns, grammatical number, and gender" not in p
+    assert translate.VOICES_RULE not in p
+
+    p_asr = translate.default_system_prompt("English", "Arabic", "ar", has_asr=True, has_special_kinds=True)
+    assert "speech recognition" in p_asr
+    assert '"kind": "song"' in p_asr and '"kind": "caption"' in p_asr
+
+    p_mixed = translate.default_system_prompt("several languages", "Arabic", "ar")
+    assert 'states its language in "lang"' in p_mixed
+
+    p_fr = translate.default_system_prompt("English", "French", "fr")
+    assert "French subtitle style:" not in p_fr
+    assert "Resolve pronouns, grammatical number, and gender" in p_fr
+    p_fr_v = translate.default_system_prompt("English", "French", "fr", voices=True)
+    assert "Resolve pronouns, grammatical number, and gender" not in p_fr_v
+    assert translate.VOICES_RULE in p_fr_v
+    p_fr_g = translate.default_system_prompt("English", "French", "fr", given=True)
+    assert "Resolve pronouns, grammatical number, and gender" not in p_fr_g
+    assert translate.GIVEN_RULE in p_fr_g
+
     p_v = translate.default_system_prompt("English", "Arabic", "ar", title="Demo", voices=True)
     assert translate.VOICES_RULE in p_v
     assert "The video is titled: Demo" in p_v
@@ -259,7 +282,9 @@ def test_arabic_prompt_transliterates_all_foreign_proper_nouns():
     brief = TARGET_BRIEF["ar"]
     prompt = translate.default_system_prompt("English", "Arabic", "ar")
     for source in (brief, prompt):
-        assert "personal names" in source
+        assert "Netflix and Prime Video" in source
+        assert "فصحى بيضاء مبسطة" in source
+        assert "people" in source
         for noun in ("cities", "places", "shows", "channels", "brands"):
             assert noun in source
         assert "standard Arabic letters" in source
@@ -268,9 +293,74 @@ def test_arabic_prompt_transliterates_all_foreign_proper_nouns():
         assert "Milan → ميلان" in source
         assert "Tokyo → طوكيو" in source
         assert "Zitalian → زيتاليان" in source
-        assert "فصحى" in source
-        assert "پ چ ژ گ ڤ" in source
         assert "visible ي" in source
+        for persian_char in ("پ", "چ", "ژ", "گ", "ڤ"):
+            assert persian_char not in source
+        assert all(line.startswith("- ") for line in brief.splitlines())
+
+
+def test_user_prompt_continuation_and_sov_rules():
+    c1 = Cue(id=1, start=0.0, end=2.0, text="I think that")
+    c2 = Cue(id=2, start=2.0, end=4.0, text="we should leave.")
+
+    # No continuations -> omits continuation instruction entirely (even for SOV).
+    no_cont = translate._user([c1, c2], [], [], {1: False, 2: False}, "Japanese", "Arabic", "ar", src_code="ja")
+    assert '"continues": true' not in no_cont
+    assert "where the verb comes last" not in no_cont
+
+    # Continuation flag only for a cue outside the batch -> still omitted.
+    outside_cont = translate._user([c1, c2], [], [], {99: True}, "Japanese", "Arabic", "ar", src_code="ja")
+    assert '"continues": true' not in outside_cont
+
+    # Non-SOV languages (en, it) include continuation rule without "where the verb comes last".
+    for code, name in (("en", "English"), ("it", "Italian")):
+        txt = translate._user([c1, c2], [], [], {2: True}, name, "Arabic", "ar", src_code=code)
+        assert 'Lines marked "continues": true finish the previous line\'s sentence:' in txt
+        assert "where the verb comes last" not in txt
+
+    # SOV languages (ja, ko, tr) include "where the verb comes last".
+    for code, name in (("ja", "Japanese"), ("ko", "Korean"), ("tr", "Turkish")):
+        txt = translate._user([c1, c2], [], [], {2: True}, name, "Arabic", "ar", src_code=code)
+        assert f"(common in {name}, where the verb comes last)" in txt
+
+
+def test_translate_conditional_asr_kinds_and_override_placeholders():
+    def run_and_capture(cues, src_code="en", override=""):
+        captured = []
+
+        class FakeClient:
+            def chat(self, model, messages, json_schema=None, temperature=0.2, reasoning="none"):
+                captured.append(messages[0]["content"])
+                return json.dumps({"lines": [{"id": c.id, "src": c.text[:6], "text": f"TR {c.id}"} for c in cues]})
+
+        translate.translate(
+            cues,
+            FakeClient(),  # type: ignore[arg-type]
+            "m",
+            src_code,
+            "ar",
+            workers=1,
+            system_prompt_override=override,
+        )
+        return captured[0]
+
+    subs_only = [Cue(id=1, start=0.0, end=2.0, text="Hello there.", source="subs", kind="dialogue")]
+    p_subs = run_and_capture(subs_only)
+    assert "speech recognition" not in p_subs
+    assert '"kind": "song"' not in p_subs
+
+    asr_song = [
+        Cue(id=1, start=0.0, end=2.0, text="Hello there.", source="asr", kind="dialogue"),
+        Cue(id=2, start=2.0, end=4.0, text="La la la", source="subs", kind="song"),
+    ]
+    p_asr_song = run_and_capture(asr_song)
+    assert "speech recognition" in p_asr_song
+    assert '"kind": "song"' in p_asr_song
+
+    override = 'Translate {src} to {tgt}. Keep {literal} and {"k": 1} intact.'
+    fresh_subs = [Cue(id=1, start=0.0, end=2.0, text="Hello there.", source="subs", kind="dialogue")]
+    p_ov = run_and_capture(fresh_subs, src_code="it", override=override)
+    assert p_ov == 'Translate Italian to Arabic. Keep {literal} and {"k": 1} intact.'
 
 
 def test_translate_respects_batch_context_temperature_and_prompts():

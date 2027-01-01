@@ -239,6 +239,8 @@ AR: dict[str, str] = {
     "Temperature": "درجة الإبداع (Temperature)",
     "Lower is more literal (default 0.30).": "القيمة الأقل تعطي ترجمة أكثر حرفية (الافتراضي 0.30).",
     "System prompt": "تعليمات النظام",
+    "Tip: use Extra translation instructions for style tweaks — it works across all target languages automatically. You can also use {src} and {tgt} here.":
+        "تلميح: استخدم «تعليمات ترجمة إضافية» لتعديلات الأسلوب — فهي تعمل مع جميع اللغات المستهدفة تلقائيًا. يمكنك أيضًا استخدام {src} و{tgt} هنا.",
     "Using default": "الافتراضي مُستخدم",
     "Custom override": "تعديل مخصص",
     "Reset to default": "استعادة الافتراضي",

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from .errors import ContextTooLong, ModelNotAvailable, SublocError, TranslatorUnavailable
 from .glossary import Glossary
-from .langs import LANGS, NUMBERS_RULE, TARGET_BRIEF, clean_output, lang_name
+from .langs import LANGS, NUMBERS_RULE, SOV_LANGS, TARGET_BRIEF, clean_output, lang_name
 from .llm import LMStudio
 from .models import Cue
 from .segment import continuation_flags, max_chars
@@ -56,7 +56,7 @@ def schema_for(batch: list[Cue], to: dict[int, list[str]] | None = None) -> dict
 
 
 VOICES_RULE = (
-    ' Lines may say who speaks ("speaker", e.g. "S1") and how the voice sounds ("voice": "man" or "woman", '
+    'Lines may say who speaks ("speaker", e.g. "S1") and how the voice sounds ("voice": "man" or "woman", '
     'measured from the audio; missing = not known); "people" lists who speaks in each scene. For every line, '
     'first decide who it is spoken to and put that in "to": a speaker id, "several" when it speaks to more than '
     'one person, or "unknown" (also when it speaks to nobody in particular). Then translate it accordingly: '
@@ -71,7 +71,7 @@ VOICES_RULE = (
 
 
 GIVEN_RULE = (
-    ' Lines may say who speaks ("speaker", e.g. "S1"), how the voice sounds ("voice": "man" or "woman", measured '
+    'Lines may say who speaks ("speaker", e.g. "S1"), how the voice sounds ("voice": "man" or "woman", measured '
     'from the audio) and who the line is spoken to ("to": a speaker id, "man" or "woman" for one person of that '
     'gender, or "several" for more than one person; "to_voice": that person\'s voice), worked out from the whole '
     "scene or set by the user; missing = not known. Words for the "
@@ -82,30 +82,59 @@ GIVEN_RULE = (
 
 
 def default_system_prompt(
-    src: str, tgt: str, tgt_code: str, title: str | None = None, voices: bool = False, given: bool = False
+    src: str,
+    tgt: str,
+    tgt_code: str,
+    title: str | None = None,
+    voices: bool = False,
+    given: bool = False,
+    *,
+    has_asr: bool = False,
+    has_special_kinds: bool = False,
 ) -> str:
-    s = (
-        f"You translate video subtitles from {src} into {tgt}. "
-        f"Each input line is one subtitle shown on screen. Keep the speaker's tone (casual, rude, polite, joking). "
-        f"Subtitles must be short and easy to read: stay within each line's max_chars when you can, "
-        f"dropping filler words rather than meaning. Never add notes or explanations. " + NUMBERS_RULE
-    )
-    if tgt_code in TARGET_BRIEF:
-        s += " " + TARGET_BRIEF[tgt_code]
+    lines = [
+        f"You are a professional subtitle translator translating video subtitles from {src} into {tgt}.",
+        "",
+        "Core rules:",
+        (
+            "- Translate natural meaning, idioms, and slang into natural spoken dialogue — never translate "
+            "word-for-word or use stiff calques."
+        ),
+        (
+            "- Match the speaker's tone, emotion, and register (casual, polite, rude, humorous, dramatic), "
+            "preserving interruptions or pauses (..., —) naturally."
+        ),
+        (
+            "- Keep subtitles concise and easy to read on screen; stay within each line's max_chars by trimming "
+            "filler words without losing meaning."
+        ),
+        f"- Output ONLY the translation in {tgt}. Never add notes, brackets, or explanations.",
+        f"- {NUMBERS_RULE}",
+    ]
+    if has_asr:
+        lines.append(
+            "- Input comes from speech recognition and may contain minor mishearings or broken punctuation; "
+            "infer the intended spoken meaning from context."
+        )
     if src == LANGS["mixed"]:
-        s += ' The speech switches language; each line says its language in "lang".'
-    s += (
-        ' Lines with "kind": "song" are song lyrics: translate them as lyrics.'
-        ' Lines with "kind": "caption" are on-screen signs or notes.'
-    )
-    s += (
-        ' Resolve pronouns, grammatical number and gender from context: if "you" addresses several people '
-        "use the plural form; if it addresses one person, match that person's gender when the context shows it."
-    )
+        lines.append('- The speech switches language; each line states its language in "lang".')
+    if has_special_kinds:
+        lines.append(
+            '- Lines with "kind": "song" are song lyrics (translate poetically as lyrics); '
+            '"kind": "caption" are on-screen signs or notes.'
+        )
+    if tgt_code in TARGET_BRIEF:
+        lines.extend(["", f"{tgt} subtitle style:", TARGET_BRIEF[tgt_code]])
+    elif not voices and not given:
+        lines.append(
+            '- Resolve pronouns, grammatical number, and gender from context: use plural when "you" '
+            "addresses several people, and match the listener's gender when context shows it."
+        )
+    s = "\n".join(lines)
     if voices and not given:
-        s += VOICES_RULE
+        s += "\n\n" + VOICES_RULE
     elif given:  # every line's listener decided beforehand (the scene pass), or no voices: only what the user set
-        s += GIVEN_RULE
+        s += "\n\n" + GIVEN_RULE
     if title:
         s += f"\n\nThe video is titled: {title}"
     return s
@@ -167,9 +196,19 @@ def _tag(c: Cue, who: "Who | None") -> str:
     return f"[{speaker}] " if speaker else ""
 
 
-def _user(batch: list[Cue], before: list[Cue], after: list[Cue], continues: dict[int, bool], src: str, tgt: str,
-          tgt_code: str | None = None, who: Who | None = None,
-          given: dict[int, str | None] | None = None, all_given: bool = True) -> str:  # fmt: skip
+def _user(
+    batch: list[Cue],
+    before: list[Cue],
+    after: list[Cue],
+    continues: dict[int, bool],
+    src: str,
+    tgt: str,
+    tgt_code: str | None = None,
+    who: Who | None = None,
+    given: dict[int, str | None] | None = None,
+    all_given: bool = True,
+    src_code: str | None = None,
+) -> str:
     """`continues`: cue id → is the rest of the previous cue's sentence (see continuation_flags).
     `who`: speakers and voices; then each line says who speaks and the answer says who it is spoken to, unless
     `given` already says that (subloc.addressee: decided over whole scenes)."""
@@ -210,6 +249,20 @@ def _user(batch: list[Cue], before: list[Cue], after: list[Cue], continues: dict
                      + "\n".join(_tag(c, who) + c.text for c in after))  # fmt: skip
     if who is not None:
         parts.append(who.people_text(batch))
+    cont_note = ""
+    if any(continues.get(c.id) for c in batch):
+        if src_code in SOV_LANGS:
+            cont_note = (
+                f'Lines marked "continues": true finish the previous line\'s sentence (common in {src}, '
+                "where the verb comes last): translate the sentence as a whole, keeping each part's meaning "
+                f"in its own id and moving words between those lines only where {tgt} grammar requires it.\n"
+            )
+        else:
+            cont_note = (
+                'Lines marked "continues": true finish the previous line\'s sentence: translate the sentence '
+                "as a whole, keeping each part's meaning in its own id and moving words between those lines "
+                f"only where {tgt} grammar requires it.\n"
+            )
     parts.append(
         f"Translate every line below into {tgt}. Return exactly one output item per id, same ids, "
         f"in the same order. Never merge several ids into one item and never skip an id.\n"
@@ -226,10 +279,10 @@ def _user(batch: list[Cue], before: list[Cue], after: list[Cue], continues: dict
             if who is not None or given is not None
             else ""
         )
-        + f'then write its translation in "text". Each translation must say what its own line says.\n'
-        f'Lines marked "continues": true finish the previous line\'s sentence (common in {src}, where the verb '
-        f"comes last): translate the sentence as a whole, but keep each part's meaning in its own id; move words "
-        f"between those lines only where {tgt} grammar requires it.\n\n" + "\n".join(lines)
+        + 'then write its translation in "text". Each translation must say what its own line says.\n'
+        + cont_note
+        + "\n"
+        + "\n".join(lines)
     )
     return "\n\n".join(parts)
 
@@ -332,19 +385,32 @@ def translate(
     # All lines decided beforehand (the scene pass) → the rule for given listeners. Only some (the user's own
     # choices) → with voices the translator still decides the others, and copies the given ones.
     all_given = given is not None and (who is None or all(c.id in given for c in cues))
+    has_asr = any(c.source == "asr" for c in cues)
+    has_special_kinds = any(c.kind in ("song", "caption") for c in cues)
     if system_prompt_override.strip():
-        system = system_prompt_override.strip()
+        system = system_prompt_override.strip().replace("{src}", src).replace("{tgt}", tgt)
         if who is not None and not all_given:
-            system += VOICES_RULE
+            system += "\n\n" + VOICES_RULE
         elif all_given:
-            system += GIVEN_RULE
+            system += "\n\n" + GIVEN_RULE
         if title:
             system += f"\n\nThe video is titled: {title}"
     else:
-        system = default_system_prompt(src, tgt, tgt_code, title, voices=who is not None, given=all_given)
+        system = default_system_prompt(
+            src,
+            tgt,
+            tgt_code,
+            title,
+            voices=who is not None,
+            given=all_given,
+            has_asr=has_asr,
+            has_special_kinds=has_special_kinds,
+        )
     if given is not None and not all_given:
-        system += (' Some lines already say who they are spoken to ("to", with "to_voice"), set by the user: for '
-                   'those, write that "to" again and use it.')  # fmt: skip
+        system += (
+            '\n\nSome lines already say who they are spoken to ("to", with "to_voice"), set by the user: for '
+            'those, write that "to" again and use it.'
+        )
     if custom_instructions.strip():
         system += f"\n\nAdditional translation instructions:\n{custom_instructions.strip()}"
     if video_note.strip():
@@ -379,7 +445,7 @@ def translate(
         ids = {c.id for c in batch}
         # Only mark a continuation when the cue it continues is in this same request.
         cont = {c.id: flags[c.id] and pos[c.id] > 0 and cues[pos[c.id] - 1].id in ids for c in batch}
-        user = _user(batch, before, after, cont, src, tgt, tgt_code, who, given, all_given)
+        user = _user(batch, before, after, cont, src, tgt, tgt_code, who, given, all_given, src_code)
         if glossary:
             # Only the names that occur here (glossary may be large; keeps prompts small and focused).
             names = glossary.relevant(" ".join(c.text for c in [*before, *batch, *after]))

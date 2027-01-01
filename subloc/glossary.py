@@ -189,7 +189,7 @@ def _prompt(lines: list[str], src: str, tgt: str, known: Glossary, style: str = 
         f"Return an empty list if there are none."
     )
     if style:
-        system += f"\n\nRules for {tgt}: {style}"
+        system += f"\n\nRules for {tgt}:\n{style}"
     if known.terms:
         keep = "\n".join(f"- {t.source} → {t.target}" for t in known.terms[:MAX_PROMPT_TERMS])
         system += f"\n\nAlready decided — reuse these exact spellings, don't list them again:\n{keep}"
@@ -220,7 +220,7 @@ def extract(
 
     def run(chunk: list[str]) -> list[Term]:
         try:
-            style = " ".join(filter(None, [TARGET_BRIEF.get(tgt_code, ""), NUMBERS_RULE]))
+            style = "\n".join(filter(None, [TARGET_BRIEF.get(tgt_code, ""), f"- {NUMBERS_RULE}"]))
             prompt = _prompt(chunk, src, tgt, known, style)
             raw = client.chat(model, prompt, json_schema=SCHEMA, temperature=0.1)
             return [

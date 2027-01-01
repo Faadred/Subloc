@@ -565,6 +565,14 @@ class TranslatorDialog(QDialog):
         self.prompt_edit.textChanged.connect(self._update_prompt_status)
         adv_lay.addWidget(self.prompt_edit)
 
+        self.prompt_hint = label(
+            "Tip: use Extra translation instructions for style tweaks — it works across all target "
+            "languages automatically. You can also use {src} and {tgt} here.",
+            "faint",
+        )
+        self.prompt_hint.setWordWrap(True)
+        adv_lay.addWidget(self.prompt_hint)
+
         self.adv_body.setVisible(False)
         outer.addWidget(self.adv_body)
         return card

@@ -43,23 +43,26 @@ LINE_WIDTH = {"ja": 13, "zh": 16, "ko": 16}
 NO_SPACES = {"ja", "zh"}
 
 
+# Languages where the verb normally comes last (used to explain split continuations to the translator).
+SOV_LANGS = frozenset({"ja", "ko", "tr", "hi", "ur", "fa", "bn", "mn", "my", "ta", "te", "kn", "ml"})
+
+
 def line_width(code: str | None) -> int:
     return LINE_WIDTH.get(code or "", LINE)
 
 
 TARGET_BRIEF = {
     "ar": (
-        "Write Modern Standard Arabic (فصحى), natural and easy to read, as used in professional "
-        "Arabic subtitles. Translate titles and roles instead of transliterating them "
-        "(e.g. PD → المخرج, CEO → المدير التنفيذي). Write every foreign proper noun — personal names, "
-        "cities, places, shows, channels, and brands — in standard Arabic letters (e.g. Milan → ميلان, "
-        "Tokyo → طوكيو, Zitalian → زيتاليان); never leave Latin words in Arabic subtitles except "
-        "alphanumeric product/model codes (e.g. iPhone 15, S13, 86). "
-        "Use only standard Arabic letters — never Persian/Urdu letters such as پ چ ژ گ ڤ: "
-        "write zh/j/ж as ج, p as ب, v as ف, ch as تش, hard g as غ (e.g. Серёжа → سيريوجا, Pavel → بافل). "
-        "The listener's gender decides the form, not the speaker's: to a man أنت، لك، كنت، تريد، انظر; to a "
-        "woman أنتي، لكي، كنتي، يمكنكي، تريدين، انظري (feminine written with a visible ي, never a kasra alone); to "
-        "several أنتم، لكم، تريدون، انظروا."
+        "- Write crisp, natural Modern Standard Arabic (فصحى بيضاء مبسطة) like Netflix and Prime Video "
+        "Arabic subtitles — fluid, idiomatic spoken dialogue, never stiff, archaic, or textbook phrasing.\n"
+        "- Translate titles and roles instead of transliterating them (e.g. PD → المخرج, CEO → المدير التنفيذي).\n"
+        "- Write every foreign proper noun — people, cities, places, shows, channels, and brands — in standard "
+        "Arabic letters (e.g. Milan → ميلان, Tokyo → طوكيو, Zitalian → زيتاليان). Never leave Latin words in "
+        "Arabic subtitles except alphanumeric product/model codes (e.g. iPhone 15, S13, 86).\n"
+        "- Use standard Arabic letters only.\n"
+        "- Match the listener's gender and number from context (not the speaker's): to a man (أنت، لك، كنت، "
+        "تريد، انظر); to a woman use a visible ي rather than a lone kasra (أنتي، لكي، كنتي، يمكنكي، تريدين، "
+        "انظري); to several people (أنتم، لكم، تريدون، انظروا)."
     ),
 }
 
@@ -69,9 +72,8 @@ _ARABIC_LETTERS = str.maketrans({"ژ": "ج", "پ": "ب", "ڤ": "ف", "گ": "غ",
 
 
 NUMBERS_RULE = (
-    "Write numbers with digits (0-9). Keep model names and codes of cars, devices and products in "
-    "digits/Latin letters exactly as the speakers say them, even when the source spells them out in "
-    'words, and don\'t expand them: "Eight-Six" → 86 (not AE86), "S thirteen" → S13, iPhone 15 → iPhone 15.'
+    "Use Western digits (0-9) for numbers. Keep alphanumeric model/product codes exactly as spoken "
+    "(e.g. iPhone 15, S13, 86)."
 )
 
 _DIGIT_WORDS = {
