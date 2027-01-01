@@ -296,7 +296,10 @@ def test_arabic_prompt_transliterates_all_foreign_proper_nouns():
         assert "visible ي" in source
         for persian_char in ("پ", "چ", "ژ", "گ", "ڤ"):
             assert persian_char not in source
+        assert "- Use standard Arabic letters only." not in source
+        assert "in standard Arabic letters only" in source
         assert all(line.startswith("- ") for line in brief.splitlines())
+        assert len(brief.splitlines()) == 4
 
 
 def test_user_prompt_continuation_and_sov_rules():
@@ -361,6 +364,33 @@ def test_translate_conditional_asr_kinds_and_override_placeholders():
     fresh_subs = [Cue(id=1, start=0.0, end=2.0, text="Hello there.", source="subs", kind="dialogue")]
     p_ov = run_and_capture(fresh_subs, src_code="it", override=override)
     assert p_ov == 'Translate Italian to Arabic. Keep {literal} and {"k": 1} intact.'
+
+
+def test_glossary_asr_note_matches_has_asr():
+    from subloc.glossary import Glossary, Term
+
+    glos = Glossary("ar", [Term("Milan", "ميلان", type="place")])
+
+    def capture_user(source: str) -> str:
+        captured = []
+        cues = [Cue(id=1, start=0.0, end=2.0, text="Welcome to Milan.", source=source)]
+
+        class FakeClient:
+            def chat(self, model, messages, json_schema=None, temperature=0.2, reasoning="none"):
+                captured.append(messages[1]["content"])
+                return json.dumps({"lines": [{"id": 1, "src": "Welcom", "text": "مرحبًا في ميلان."}]})
+
+        translate.translate(cues, FakeClient(), "m", "en", "ar", glossary=glos, workers=1)  # type: ignore[arg-type]
+        return captured[0]
+
+    u_subs = capture_user("subs")
+    assert '"Milan" → "ميلان"' in u_subs
+    assert "The text comes from speech recognition:" not in u_subs
+    assert "\n\nTranslate every line below" in u_subs
+
+    u_asr = capture_user("asr")
+    assert '"Milan" → "ميلان"' in u_asr
+    assert "The text comes from speech recognition:" in u_asr
 
 
 def test_translate_respects_batch_context_temperature_and_prompts():

@@ -454,10 +454,15 @@ def translate(
                     f'- "{k}" → "{v}"' + (f" ({VOICE[g]})" if (g := glossary.gender_of(k)) in VOICE else "")
                     for k, v in names.items()
                 )
+                asr_note = (
+                    "The text comes from speech recognition: if a listed term clearly makes no sense as a "
+                    "name in a line, it was probably a misheard ordinary word, so translate the meaning.\n"
+                    if has_asr
+                    else ""
+                )
                 user = (
                     f"Names and terms — use these spellings whenever the word is that name or term:\n{rules}\n"
-                    f"The text comes from speech recognition: if a listed term clearly makes no sense as a "
-                    f"name in a line, it was probably a misheard ordinary word, so translate the meaning.\n\n{user}"
+                    f"{asr_note}\n{user}"
                 )
         msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         to: dict[int, list[str]] | None = None
