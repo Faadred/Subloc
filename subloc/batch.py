@@ -79,6 +79,8 @@ class Item:
     video: Path
     status: str = "waiting"  # waiting | listening | listened | translating | done | skipped | failed | stopped
     error: str = ""
+    force: bool = False
+    output_tag: str = ""
 
 
 WORKING = {"listening", "listened", "translating"}
@@ -95,7 +97,14 @@ def save_queue(items: list[Item]) -> None:
     path = _queue_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    data = [{"video": str(it.video), "status": it.status, "error": it.error} for it in items]
+    data: list[dict[str, str | bool]] = []
+    for it in items:
+        row: dict[str, str | bool] = {"video": str(it.video), "status": it.status, "error": it.error}
+        if it.force:
+            row["force"] = True
+        if it.output_tag:
+            row["output_tag"] = it.output_tag
+        data.append(row)
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(path)
 
@@ -105,7 +114,16 @@ def load_queue() -> list[Item]:
     queue continues them where they left off (their progress is in their project files)."""
     try:
         raw = json.loads(_queue_file().read_text(encoding="utf-8"))
-        items = [Item(Path(d["video"]), str(d.get("status", "waiting")), str(d.get("error", ""))) for d in raw]
+        items = [
+            Item(
+                Path(d["video"]),
+                str(d.get("status", "waiting")),
+                str(d.get("error", "")),
+                force=bool(d.get("force", False)),
+                output_tag=str(d.get("output_tag", "") or ""),
+            )
+            for d in raw
+        ]
     except (OSError, ValueError, TypeError, KeyError):
         return []
     for it in items:
@@ -122,11 +140,26 @@ class BatchReporter(Reporter):
 
 
 def run_batch(
-    videos: list[Path], opt: Options, rep: BatchReporter | None = None, cancel: threading.Event | None = None
+    videos: list[Path],
+    opt: Options,
+    rep: BatchReporter | None = None,
+    cancel: threading.Event | None = None,
+    item_opts: dict[Path, tuple[bool, str]] | None = None,
 ) -> list[Item]:
     rep = rep or BatchReporter()
     cancel = cancel or threading.Event()
-    items = [Item(v) for v in videos]
+    item_map = {p.resolve(): val for p, val in (item_opts or {}).items()}
+    items: list[Item] = []
+    opts: list[Options] = []
+    for v in videos:
+        force, tag = item_map.get(v.resolve(), (False, opt.output_tag))
+        items.append(Item(v, force=force, output_tag=tag))
+        if force:
+            opts.append(replace(opt, retranslate=True, output_tag=tag))
+        elif tag != opt.output_tag:
+            opts.append(replace(opt, output_tag=tag))
+        else:
+            opts.append(opt)
 
     def set_status(i: int, status: str, error: str = "") -> None:
         items[i].status, items[i].error = status, error
@@ -134,11 +167,10 @@ def run_batch(
         rep.log(f"[{i + 1}/{len(items)}] {items[i].video.name}: {status}" + (f" — {error}" if error else ""))
 
     for i, it in enumerate(items):
-        if not opt.retranslate and not opt.retranscribe and is_done(it.video, opt.target):
+        if not it.force and not opt.retranslate and not opt.retranscribe and is_done(it.video, opt.target):
             set_status(i, "skipped", "already done")
 
     # Per-file source: its own subtitles when wanted and available, otherwise listening.
-    opts = [opt] * len(items)
     if opt.prefer_builtin_subs and opt.subs_track is None:
         for i, it in enumerate(items):
             if it.status != "waiting":
@@ -150,8 +182,8 @@ def run_batch(
                 continue
             track = subtitle_source(info, opt.target)
             if track is not None:
-                opts[i] = replace(opt, subs_track=track)
-            elif has_target_subtitles(info, opt.target):
+                opts[i] = replace(opts[i], subs_track=track)
+            elif not it.force and has_target_subtitles(info, opt.target):
                 set_status(i, "skipped", "already has subtitles in that language")
 
     try:

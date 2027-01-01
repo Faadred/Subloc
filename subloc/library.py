@@ -8,8 +8,10 @@ from the name: Ep 01.ar.srt, Ep 01.ara.srt, Ep 01.Arabic.ass), subtitle tracks i
 again only when the file changed) and Subloc's own progress (its project file).
 """
 
+import hashlib
 import json
 import os
+import re
 import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, fields
@@ -20,6 +22,7 @@ from .config import data_dir
 from .langs import LANGS
 from .media import ISO3
 from .pipeline import project_path
+from .posters import find_local_poster
 from .recent import key, project_summary
 
 LIBRARY_EXT = VIDEO_EXT - {".mp3", ".wav", ".m4a"}  # music next to films isn't something to subtitle
@@ -277,3 +280,230 @@ def refresh_video(lib: Library, video: Path) -> bool:
         return False
     apply(lib, Scan(str(video.parent), False, *scan(video.parent, lib.index(), lambda d: False)))
     return True
+
+
+# ---------------------------------------------------------------- smart grouping
+
+
+_SEASON_RE = re.compile(
+    r"^(?:season|s\d{1,2}|موسم|الموسم|specials?|ova|part|cour|vol(?:ume)?)(?:$|[\s._\-:\d])",
+    re.IGNORECASE,
+)
+
+
+def _is_season_name(name: str) -> bool:
+    return bool(_SEASON_RE.match(name.strip()))
+
+
+def _entry_id(path: str) -> str:
+    return hashlib.sha1(key(path).encode("utf-8")).hexdigest()[:12]
+
+
+def _poster_str(path: Path | None) -> str:
+    return str(path) if path is not None else ""
+
+
+def _video_poster(folder: Path, video: Path) -> Path | None:
+    """For a loose movie sitting in a multi-item root, match only <stem>.* / <stem>-poster.*."""
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return None
+    from .posters import POSTER_EXT
+
+    vstem = video.stem.lower()
+    stems = (vstem, f"{vstem}-poster")
+    files: dict[str, Path] = {}
+    for entry in entries:
+        try:
+            if not entry.is_file():
+                continue
+        except OSError:
+            continue
+        stem, ext = os.path.splitext(entry.name.lower())
+        if ext in POSTER_EXT:
+            files.setdefault(f"{stem}{ext}", Path(entry.path))
+    for stem in stems:
+        for ext in POSTER_EXT:
+            hit = files.get(f"{stem}{ext}")
+            if hit is not None:
+                return hit
+    return None
+
+
+@dataclass
+class SeasonGroup:
+    name: str
+    path: str
+    videos: list[Video] = field(default_factory=list)
+
+    def done_count(self, target: str) -> int:
+        return sum(1 for v in self.videos if v.status(target) == "done")
+
+    def partial_count(self, target: str) -> int:
+        return sum(1 for v in self.videos if v.status(target) == "partial")
+
+    @property
+    def total_count(self) -> int:
+        return len(self.videos)
+
+
+@dataclass
+class LibraryEntry:
+    id: str
+    title: str
+    kind: str  # "series" | "movie"
+    folder: str
+    seasons: list[SeasonGroup] = field(default_factory=list)
+    videos: list[Video] = field(default_factory=list)
+    local_poster: str = ""
+
+    def done_count(self, target: str) -> int:
+        return sum(1 for v in self.videos if v.status(target) == "done")
+
+    def partial_count(self, target: str) -> int:
+        return sum(1 for v in self.videos if v.status(target) == "partial")
+
+    def missing_count(self, target: str) -> int:
+        return sum(1 for v in self.videos if v.status(target) != "done")
+
+    @property
+    def total_count(self) -> int:
+        return len(self.videos)
+
+    def status(self, target: str) -> str:
+        if not self.videos:
+            return "none"
+        done = self.done_count(target)
+        if done >= len(self.videos):
+            return "done"
+        if done > 0 or self.partial_count(target) > 0:
+            return "partial"
+        return "none"
+
+
+def group_library(lib: Library, target: str) -> list[LibraryEntry]:
+    """Group indexed videos into smart Shows (with Seasons) and Movies entries."""
+    entries: list[LibraryEntry] = []
+    seen_roots: set[str] = set()
+    for root_str in lib.roots:
+        rk = key(root_str)
+        if rk in seen_roots:
+            continue
+        seen_roots.add(rk)
+        root_path = Path(root_str)
+        root_vids = [v for v in lib.videos if inside(key(v.path), rk)]
+        if not root_vids:
+            continue
+
+        direct_videos: list[Video] = []
+        by_child: dict[str, list[tuple[tuple[str, ...], Video]]] = {}
+        for v in root_vids:
+            try:
+                rel = os.path.relpath(v.path, root_str)
+            except ValueError:
+                continue
+            parts = Path(rel).parts
+            if not parts or parts[0] == "..":
+                continue
+            if len(parts) == 1:
+                direct_videos.append(v)
+            else:
+                by_child.setdefault(parts[0], []).append((parts[1:], v))
+
+        if by_child and all(_is_season_name(name) for name in by_child):
+            seasons: list[SeasonGroup] = []
+            for child_name in sorted(by_child, key=natural):
+                s_vids = sorted((v for _, v in by_child[child_name]), key=lambda v: natural_path(v.path))
+                seasons.append(SeasonGroup(name=child_name, path=str(root_path / child_name), videos=s_vids))
+            if direct_videos:
+                d_vids = sorted(direct_videos, key=lambda v: natural(v.name))
+                seasons.append(SeasonGroup(name="Specials", path=str(root_path), videos=d_vids))
+            all_vids = [v for s in seasons for v in s.videos]
+            entries.append(
+                LibraryEntry(
+                    id=_entry_id(str(root_path)),
+                    title=root_path.name,
+                    kind="series",
+                    folder=str(root_path),
+                    seasons=seasons,
+                    videos=all_vids,
+                    local_poster=_poster_str(find_local_poster(root_path)),
+                )
+            )
+            continue
+
+        shared_root = len(direct_videos) > 1 or bool(by_child)
+        for v in sorted(direct_videos, key=lambda v: natural(v.name)):
+            vp = Path(v.path)
+            poster = _video_poster(root_path, vp) if shared_root else find_local_poster(root_path, vp)
+            entries.append(
+                LibraryEntry(
+                    id=_entry_id(v.path),
+                    title=vp.stem,
+                    kind="movie",
+                    folder=str(root_path),
+                    seasons=[],
+                    videos=[v],
+                    local_poster=_poster_str(poster),
+                )
+            )
+
+        for child_name in sorted(by_child, key=natural):
+            items = by_child[child_name]
+            child_path = root_path / child_name
+            child_direct = [v for rest, v in items if len(rest) == 1]
+            nested: dict[str, list[Video]] = {}
+            for rest, v in items:
+                if len(rest) >= 2:
+                    nested.setdefault(rest[0], []).append(v)
+
+            if nested:
+                seasons = []
+                for sub_name in sorted(nested, key=natural):
+                    s_vids = sorted(nested[sub_name], key=lambda v: natural_path(v.path))
+                    seasons.append(SeasonGroup(name=sub_name, path=str(child_path / sub_name), videos=s_vids))
+                if child_direct:
+                    d_vids = sorted(child_direct, key=lambda v: natural(v.name))
+                    seasons.append(SeasonGroup(name="Specials", path=str(child_path), videos=d_vids))
+                all_vids = [v for s in seasons for v in s.videos]
+                entries.append(
+                    LibraryEntry(
+                        id=_entry_id(str(child_path)),
+                        title=child_name,
+                        kind="series",
+                        folder=str(child_path),
+                        seasons=seasons,
+                        videos=all_vids,
+                        local_poster=_poster_str(find_local_poster(child_path)),
+                    )
+                )
+            elif len(child_direct) >= 2:
+                sorted_vids = sorted(child_direct, key=lambda v: natural(v.name))
+                entries.append(
+                    LibraryEntry(
+                        id=_entry_id(str(child_path)),
+                        title=child_name,
+                        kind="series",
+                        folder=str(child_path),
+                        seasons=[SeasonGroup(name="", path=str(child_path), videos=sorted_vids)],
+                        videos=sorted_vids,
+                        local_poster=_poster_str(find_local_poster(child_path)),
+                    )
+                )
+            elif child_direct:
+                mv = child_direct[0]
+                entries.append(
+                    LibraryEntry(
+                        id=_entry_id(str(child_path)),
+                        title=child_name,
+                        kind="movie",
+                        folder=str(child_path),
+                        seasons=[],
+                        videos=[mv],
+                        local_poster=_poster_str(find_local_poster(child_path, Path(mv.path))),
+                    )
+                )
+
+    entries.sort(key=lambda e: (natural(e.title), e.kind, e.folder))
+    return entries

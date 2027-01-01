@@ -48,6 +48,9 @@ class Config:
     style: dict | None = None
     migrated_qsettings: bool = False
     seen_release_notice: str = ""
+    save_source_srt: bool = False
+    library_view: str = "cards"  # "cards" | "tree"
+    library_posters: str = "ask"  # "ask" | "fetch" | "none"
     extra: dict = field(default_factory=dict)
 
     @classmethod

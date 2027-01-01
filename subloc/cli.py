@@ -263,6 +263,8 @@ def cmd_translate(a: argparse.Namespace) -> int:
         over["subs_track"] = a.subs - 1
     if a.listen or a.subs:
         over["prefer_builtin_subs"] = False
+    if a.cmd == "transcribe":
+        over["save_source_srt"] = True
     jobs = _jobs(a)
     job = service.submit_subtitles(jobs, a.paths, st, translate=a.cmd == "translate", **over)
     _say(a, f"{len(job.videos)} video(s) → " + (st.target if a.cmd == "translate" else "spoken language"))

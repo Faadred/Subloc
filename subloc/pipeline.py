@@ -57,6 +57,8 @@ class Options:
     # With voices: first read whole scenes to decide who each line is to (subloc.addressee). Off by default: on the
     # scored film it chose listeners for more lines but fewer right forms (16/34 vs 20/34); synthetic scenes: equal.
     scene_pass: bool = False
+    save_source_srt: bool = False  # True = also write <video>.<source>.srt next to the video
+    output_tag: str = ""  # optional extra suffix tag, e.g. "subloc" -> <video>.<target>.subloc.srt
 
 
 class Reporter:
@@ -230,10 +232,11 @@ def run(
         rep.log(f"Using saved transcript ({len(proj.cues)} subtitles, language={proj.language})")
         _voices(video, opt, proj, save, rep, cancel, track=audio_track)
 
-    src_srt = video.with_name(f"{video.stem}.{proj.language}.srt")
-    _write(proj.cues, src_srt, translated=False, lang=proj.language)
-    outputs.append(src_srt)
-    rep.log(f"Wrote {src_srt.name}")
+    if opt.save_source_srt:
+        src_srt = video.with_name(f"{video.stem}.{proj.language}.srt")
+        _write(proj.cues, src_srt, translated=False, lang=proj.language)
+        outputs.append(src_srt)
+        rep.log(f"Wrote {src_srt.name}")
     if opt.transcribe_only:
         return proj, outputs
     return _translate_and_write(video, opt, proj, save, rep, cancel, outputs)
@@ -312,12 +315,18 @@ def _translate_and_write(video, opt, proj, save, rep, cancel, outputs):
         if cancel.is_set():
             raise Cancelled()
 
+    tag = opt.output_tag.strip(" .")
+    if tag:
+        proj.meta["output_tag"] = tag
+    else:
+        proj.meta.pop("output_tag", None)
+
     if opt.target == proj.language:  # subtitles in the spoken language: the transcript is the result
         for c in proj.cues:
             c.translation = c.text
         proj.target_language = opt.target
         save()
-        for path in write_outputs(video, proj, opt.target, opt.style):
+        for path in write_outputs(video, proj, opt.target, opt.style, tag):
             outputs.append(path)
         rep.cues(proj.cues)
         rep.stage("done", 1)
@@ -415,7 +424,7 @@ def _translate_and_write(video, opt, proj, save, rep, cancel, outputs):
     missing = sum(1 for c in proj.cues if not c.translation)
     rep.log(f"  done in {time.time() - t0:.0f}s" + (f" ({missing} lines failed)" if missing else ""))
 
-    for path in write_outputs(video, proj, opt.target, opt.style):
+    for path in write_outputs(video, proj, opt.target, opt.style, tag):
         outputs.append(path)
         rep.log(f"Wrote {path.name}")
     rep.stage("done", 1)
@@ -507,14 +516,16 @@ def _resolve_model(client: LMStudio, opt: Options) -> str:
     return loaded.id
 
 
-def write_outputs(video: Path, proj: Project, target: str, style: SubStyle | None) -> list[Path]:
+def write_outputs(video: Path, proj: Project, target: str, style: SubStyle | None, tag: str = "") -> list[Path]:
     """Translated subtitles next to the video: always .srt, plus a styled .ass when a style is set."""
+    clean = tag.strip(" .")
+    suffix = f"{target}.{clean}" if clean else target
     out = []
-    srt = video.with_name(f"{video.stem}.{target}.srt")
+    srt = video.with_name(f"{video.stem}.{suffix}.srt")
     _write(proj.cues, srt, translated=True, lang=target)
     out.append(srt)
     if style is not None:
-        ass = video.with_name(f"{video.stem}.{target}.ass")
+        ass = video.with_name(f"{video.stem}.{suffix}.ass")
         size = probe(video)
         try:
             write_ass(proj.cues, ass, style, True, target, size.width or 1920, size.height or 1080)
@@ -534,7 +545,8 @@ def update_line(video: Path, cue_id: int, text: str, opt: Options) -> Project:
     cue = next(c for c in proj.cues if c.id == cue_id)
     cue.translation = text.strip() or None
     proj.save(project_path(video))
-    write_outputs(video, proj, proj.target_language or opt.target, opt.style)
+    tag = opt.output_tag or str(proj.meta.get("output_tag") or "")
+    write_outputs(video, proj, proj.target_language or opt.target, opt.style, tag)
     return proj
 
 
@@ -588,7 +600,8 @@ def retranslate_lines(video: Path, cue_ids: list[int], opt: Options, listener: s
             if c.id in wanted and not c.translation:
                 c.translation = previous[c.id]  # keep the old line rather than leaving a hole
     proj.save(project_path(video))
-    write_outputs(video, proj, target, opt.style)
+    tag = opt.output_tag or str(proj.meta.get("output_tag") or "")
+    write_outputs(video, proj, target, opt.style, tag)
     return proj
 
 
