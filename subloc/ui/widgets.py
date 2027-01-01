@@ -114,6 +114,7 @@ class StatusDot(QWidget):
 
 class TopBar(QFrame):
     navigate = Signal(str)  # "home" | "library" | "queue" | "settings"
+    open_job = Signal()
 
     def __init__(self):
         super().__init__()
@@ -139,6 +140,16 @@ class TopBar(QFrame):
             self.group.addButton(b)
             self.buttons[key] = b
             lay.addWidget(b)
+        job_btn = QPushButton()
+        job_btn.setIcon(icons.nav_icon("film"))
+        job_btn.setObjectName("nav")
+        job_btn.setCheckable(True)
+        job_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        job_btn.clicked.connect(lambda _=False: self.open_job.emit())
+        job_btn.hide()
+        self.group.addButton(job_btn)
+        self.buttons["job"] = job_btn
+        lay.addWidget(job_btn)
         self.buttons["home"].setChecked(True)
         lay.addStretch()
         self.dot = StatusDot()
@@ -148,6 +159,18 @@ class TopBar(QFrame):
 
     def select(self, key: str) -> None:
         self.buttons[key].setChecked(True)
+
+    def set_active_video(self, title: str | None, badge: str = "") -> None:
+        b = self.buttons["job"]
+        if not title:
+            b.hide()
+            b.setText("")
+            b.setToolTip("")
+            return
+        short = title if len(title) <= 24 else title[:23].rstrip() + "…"
+        b.setText(f"{short} · {badge}" if badge else short)
+        b.setToolTip(title)
+        b.show()
 
     def set_queue_count(self, n: int) -> None:
         self.buttons["queue"].setText(tr("Queue  {n}", n=n) if n else tr("Queue"))
@@ -300,16 +323,20 @@ class StageBox(QFrame):
         p.drawRoundedRect(r, 9, 9)
         p.setFont(t.font(8))
         p.setPen(QColor(t.MUTED))
-        lead, trail = ((Qt.AlignmentFlag.AlignRight, Qt.AlignmentFlag.AlignLeft) if self.isRightToLeft()
-                       else (Qt.AlignmentFlag.AlignLeft, Qt.AlignmentFlag.AlignRight))  # fmt: skip
-        p.drawText(r.adjusted(10, 7, -10, 0), lead | Qt.AlignmentFlag.AlignTop, self.caption)
+        rtl_box = self.isRightToLeft()
+        lead = (Qt.AlignmentFlag.AlignRight if rtl_box else Qt.AlignmentFlag.AlignLeft) | Qt.AlignmentFlag.AlignAbsolute
         mark = {"done": ("check", t.OK), "failed": ("x", t.ERR)}.get(self.state)
+        cap_rect = r.adjusted(26 if (rtl_box and mark) else 10, 7, -26 if (not rtl_box and mark) else -10, 0)
+        caption = p.fontMetrics().elidedText(self.caption, Qt.TextElideMode.ElideRight, int(max(0, cap_rect.width())))
+        p.drawText(cap_rect, lead | Qt.AlignmentFlag.AlignTop, caption)
         if mark:
-            x = r.left() + 10 if trail == Qt.AlignmentFlag.AlignLeft else r.right() - 10 - 13
+            x = r.left() + 10 if rtl_box else r.right() - 10 - 13
             p.drawPixmap(QPointF(x, r.top() + 8), icons.pixmap(mark[0], mark[1], 13))
         p.setFont(t.font(10, QFont.Weight.Medium))
         p.setPen(QColor(t.ACCENT if now else (t.TEXT if self.state != "waiting" else t.FAINT)))
-        p.drawText(r.adjusted(10, 0, -10, -8), lead | Qt.AlignmentFlag.AlignBottom, self.value)
+        val_rect = r.adjusted(10, 0, -10, -8)
+        value = p.fontMetrics().elidedText(self.value, Qt.TextElideMode.ElideRight, int(max(0, val_rect.width())))
+        p.drawText(val_rect, lead | Qt.AlignmentFlag.AlignBottom, value)
 
 
 class StageStrip(QWidget):

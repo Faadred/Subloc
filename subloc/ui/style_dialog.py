@@ -1,5 +1,6 @@
 """Subtitle style editor: presets + custom options, previewed exactly (libass on a real frame)."""
 
+import contextlib
 import threading
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QVBoxLayout,
@@ -76,6 +78,8 @@ class StyleDialog(QDialog):
         self.video, self.duration, self.lang = video, max(duration, 1.0), lang
         self.sample_text = sample_text or "هذا مثال على شكل الترجمة على الشاشة."  # sample subtitle, not UI text
         self.request = 0
+        self._closed = False
+        self._last_pix: QPixmap | None = None
         self.bridge = _Bridge()
         self.bridge.rendered.connect(self._show_png)
         self.bridge.failed.connect(self._show_error)
@@ -91,6 +95,7 @@ class StyleDialog(QDialog):
         left.setSpacing(10)
         self.image = QLabel()
         self.image.setMinimumSize(640, 360)
+        self.image.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.image.setStyleSheet(f"background: #0a0b0d; border-radius: 10px; border: 1px solid {t.LINE};")
         left.addWidget(self.image, 1)
@@ -140,7 +145,9 @@ class StyleDialog(QDialog):
         form.setVerticalSpacing(10)
         self.font_box = QFontComboBox()
         self.font_box.setObjectName("boxed")
-        self.font_box.setWritingSystem(QFontDatabase.WritingSystem.Arabic)  # fonts that can show Arabic
+        self.font_box.setWritingSystem(
+            QFontDatabase.WritingSystem.Arabic if lang in ("ar", "fa", "ur") else QFontDatabase.WritingSystem.Any
+        )
         self.size_box = QSpinBox()
         self.size_box.setRange(24, 110)
         self.size_box.setSuffix(" px")
@@ -158,6 +165,23 @@ class StyleDialog(QDialog):
         self.position.addItem("Top", "top")
         self.margin = _slider(10, 200, 60)
 
+        def slider_row(slider: QSlider) -> tuple[QHBoxLayout, QLabel]:
+            r = QHBoxLayout()
+            r.setSpacing(10)
+            val = label("", "mono")
+            val.setMinimumWidth(52)
+            val.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignAbsolute
+            )
+            r.addWidget(slider, 1)
+            r.addWidget(val)
+            return r, val
+
+        outline_row, self.outline_val = slider_row(self.outline)
+        shadow_row, self.shadow_val = slider_row(self.shadow)
+        opacity_row, self.box_opacity_val = slider_row(self.box_opacity)
+        margin_row, self.margin_val = slider_row(self.margin)
+
         row = QHBoxLayout()
         row.addWidget(self.size_box)
         row.addWidget(self.bold)
@@ -165,6 +189,7 @@ class StyleDialog(QDialog):
         form.addRow(label("Font", "muted"), self.font_box)
         form.addRow(label("Size", "muted"), row)
         colors = QHBoxLayout()
+        colors.setSpacing(8)
         colors.addWidget(self.text_color)
         colors.addWidget(label("text", "faint"))
         colors.addSpacing(10)
@@ -172,16 +197,16 @@ class StyleDialog(QDialog):
         colors.addWidget(label("outline", "faint"))
         colors.addStretch()
         form.addRow(label("Colours", "muted"), colors)
-        form.addRow(label("Outline", "muted"), self.outline)
-        form.addRow(label("Shadow", "muted"), self.shadow)
+        form.addRow(label("Outline", "muted"), outline_row)
+        form.addRow(label("Shadow", "muted"), shadow_row)
         boxrow = QHBoxLayout()
         boxrow.addWidget(self.box)
         boxrow.addWidget(self.box_color)
         boxrow.addStretch()
         form.addRow(label("Box", "muted"), boxrow)
-        form.addRow(label("Box opacity", "muted"), self.box_opacity)
+        form.addRow(label("Box opacity", "muted"), opacity_row)
         form.addRow(label("Position", "muted"), self.position)
-        form.addRow(label("From edge", "muted"), self.margin)
+        form.addRow(label("From edge", "muted"), margin_row)
         right.addLayout(form)
         right.addStretch()
 
@@ -227,7 +252,14 @@ class StyleDialog(QDialog):
         self.position.setCurrentIndex(0 if s.position == "bottom" else 1)
         self.margin.setValue(s.margin)
         self._loading = False
+        self._update_value_labels()
         self._sync_presets(s)
+
+    def _update_value_labels(self) -> None:
+        self.outline_val.setText(f"{self.outline.value() / 10:.1f} px")
+        self.shadow_val.setText(f"{self.shadow.value() / 10:.1f} px")
+        self.box_opacity_val.setText(f"{self.box_opacity.value()}%")
+        self.margin_val.setText(f"{self.margin.value()} px")
 
     def _read(self) -> SubStyle:
         return with_changes(
@@ -251,6 +283,7 @@ class StyleDialog(QDialog):
             b.setChecked(PRESETS[b.property("preset")] == s)
         self.box_color.setEnabled(s.box)
         self.box_opacity.setEnabled(s.box)
+        self.box_opacity_val.setEnabled(s.box)
 
     def _apply_preset(self, name: str) -> None:
         self.chosen = PRESETS[name]
@@ -260,6 +293,7 @@ class StyleDialog(QDialog):
     def _changed(self, *_) -> None:
         if self._loading:
             return
+        self._update_value_labels()
         self.chosen = self._read()
         self._sync_presets(self.chosen)
         self.debounce.start()
@@ -267,7 +301,7 @@ class StyleDialog(QDialog):
     # ---------- preview (rendered off the UI thread; only the latest request is shown)
 
     def _render(self) -> None:
-        if self.video is None:
+        if self.video is None or self._closed:
             return
         self.request += 1
         n, style, at = self.request, self.chosen, float(self.scrub.value())
@@ -275,9 +309,15 @@ class StyleDialog(QDialog):
         def work() -> None:
             try:
                 png = render_preview(self.video, at, self.sample_text, style, self.lang, out_width=1280)  # type: ignore[arg-type]
-                self.bridge.rendered.emit(n, png)
+                if self._closed:
+                    return
+                with contextlib.suppress(RuntimeError):
+                    self.bridge.rendered.emit(n, png)
             except Exception as e:
-                self.bridge.failed.emit(n, tr("Preview unavailable: {e}", e=e))
+                if self._closed:
+                    return
+                with contextlib.suppress(RuntimeError):
+                    self.bridge.failed.emit(n, tr("Preview unavailable: {e}", e=e))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -286,17 +326,40 @@ class StyleDialog(QDialog):
         self.debounce.start()
 
     def _show_error(self, n: int, msg: str) -> None:
-        if n == self.request:
+        if not self._closed and n == self.request:
             self.note.setText(msg)
 
+    def _rescale_preview(self) -> None:
+        if self._last_pix is not None and not self._last_pix.isNull():
+            target = self.image.contentsRect().size()
+            if target.isEmpty():
+                target = self.image.size()
+            self.image.setPixmap(
+                self._last_pix.scaled(
+                    target,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )
+
     def _show_png(self, n: int, png: bytes) -> None:
-        if n != self.request:
+        if self._closed or n != self.request:
             return
         pix = QPixmap()
         pix.loadFromData(png)
-        self.image.setPixmap(pix.scaled(self.image.size(), Qt.AspectRatioMode.KeepAspectRatio,
-                                        Qt.TransformationMode.SmoothTransformation))  # fmt: skip
+        self._last_pix = pix
+        self._rescale_preview()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        self.debounce.start()
+        self._rescale_preview()
+
+    def done(self, r: int) -> None:
+        self._closed = True
+        self.debounce.stop()
+        super().done(r)
+
+    def closeEvent(self, e) -> None:
+        self._closed = True
+        self.debounce.stop()
+        super().closeEvent(e)

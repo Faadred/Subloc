@@ -584,10 +584,12 @@ class SetupWizard(QDialog):
 
     def _save(self) -> None:
         cfg = self.cfg
+        was_done = cfg.setup_done
         cfg.setup_done = True
         cfg.provider = self.provider
         cfg.server_url = self.url.text().strip() or cfg.server_url
-        cfg.speech_model = DEFAULT_SPEECH
+        if not was_done or not cfg.speech_model:
+            cfg.speech_model = DEFAULT_SPEECH
         if self.provider == "builtin":
             if self.custom_model:
                 cfg.builtin_model = str(self.custom_model)
